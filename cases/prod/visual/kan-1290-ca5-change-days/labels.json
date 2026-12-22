@@ -5,7 +5,10 @@
       "summary": "The \"Change days\" heading is much smaller than in the mockup."
     },
     {
-      "summary": "The subtitle reads \"FROM (today or later)\" instead of \"Every planned workout from a day you pick\" and sits crammed against the heading."
+      "summary": "The subtitle reads 'FROM (today or later)' instead of 'Every planned workout from a day you pick'."
+    },
+    {
+      "summary": "The subtitle sits crammed against the heading."
     },
     {
       "summary": "The \"From\" date field has square corners instead of rounded."

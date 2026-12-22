@@ -1,7 +1,7 @@
 {
   "id": "chip-missing-border-and-shift",
   "role": "visual",
-  "title": "Selected chip missing accent border and misaligned",
-  "description": "Selected option chip loses its blue outline and sits lower than its sibling chip.",
+  "title": "Selected chip loses its border; right-hand chip misaligned",
+  "description": "Selected chip loses its blue outline, and the right-hand chip sits lower than the left one.",
   "tags": ["mismatch", "border", "alignment"]
 }

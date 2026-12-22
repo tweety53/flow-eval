@@ -1,7 +1,7 @@
 {
   "id": "header-wrong-color-and-spacing",
   "role": "visual",
-  "title": "Header bar filled grey with wrong accent border",
-  "description": "Top bar is filled grey instead of matching the page background, and the bottom hairline is missing.",
+  "title": "Header bar filled grey; primary button recoloured and moved",
+  "description": "Top bar is filled dark grey, and the primary button is red and shifted down.",
   "tags": ["mismatch", "color", "header"]
 }
