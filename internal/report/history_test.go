@@ -628,7 +628,7 @@ func TestRunRow_ShowsAverageTimeAndPricePerCase(t *testing.T) {
 	cheap := spending(trial("a", 100), 0.25, 30)
 	cheap.JudgeCostUSD = 5
 	// An infra error counts neither towards a case's time nor its price.
-	infra := spending(trial("a", 0), 0, 0)
+	infra := spending(trial("a", 0), 9, 0)
 	infra.InfraError = true
 	// A case with nothing scored is left out of both averages.
 	unscored := spending(trial("c", 0), 9, 900)
