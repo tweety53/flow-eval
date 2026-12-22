@@ -84,6 +84,8 @@ const runSummarySelect = `
 			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.score END), 0) AS mean_score,
 			COALESCE(SUM(t.cost_usd), 0) AS total_cost_usd,
 			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.wall_ms END), 0) AS avg_wall_ms,
+			COALESCE(SUM(t.input_tokens), 0) AS total_input_tokens,
+			COALESCE(SUM(t.output_tokens), 0) AS total_output_tokens,
 			COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS total_tokens
 		FROM runs r
 		LEFT JOIN trials t ON t.run_id = r.id
@@ -135,17 +137,19 @@ type Trial struct {
 // RunSummary aggregates a run's trials for list views and diff headers.
 type RunSummary struct {
 	Run
-	IsBaseline   bool    `json:"is_baseline"`
-	CasesCount   int     `json:"cases_count"`
-	TrialsTotal  int     `json:"trials_total"`
-	ValidTrials  int     `json:"valid_trials"`
-	Passes       int     `json:"passes"`
-	InfraErrors  int     `json:"infra_errors"`
-	PassRate     float64 `json:"pass_rate"`
-	MeanScore    float64 `json:"mean_score"`
-	TotalCostUSD float64 `json:"total_cost_usd"`
-	AvgWallMS    int64   `json:"avg_wall_ms"`
-	TotalTokens  int64   `json:"total_tokens"`
+	IsBaseline        bool    `json:"is_baseline"`
+	CasesCount        int     `json:"cases_count"`
+	TrialsTotal       int     `json:"trials_total"`
+	ValidTrials       int     `json:"valid_trials"`
+	Passes            int     `json:"passes"`
+	InfraErrors       int     `json:"infra_errors"`
+	PassRate          float64 `json:"pass_rate"`
+	MeanScore         float64 `json:"mean_score"`
+	TotalCostUSD      float64 `json:"total_cost_usd"`
+	AvgWallMS         int64   `json:"avg_wall_ms"`
+	TotalInputTokens  int64   `json:"total_input_tokens"`
+	TotalOutputTokens int64   `json:"total_output_tokens"`
+	TotalTokens       int64   `json:"total_tokens"`
 }
 
 // CaseSummary aggregates one case's trials inside a run.
@@ -159,6 +163,9 @@ type CaseSummary struct {
 	MeanScore    float64 `json:"mean_score"`
 	TotalCostUSD float64 `json:"total_cost_usd"`
 	AvgWallMS    int64   `json:"avg_wall_ms"`
+	InputTokens  int64   `json:"input_tokens"`
+	OutputTokens int64   `json:"output_tokens"`
+	TotalTokens  int64   `json:"total_tokens"`
 	Summary      string  `json:"summary,omitempty"`
 }
 
@@ -186,6 +193,9 @@ type CaseDiff struct {
 	BaseAvgWallMS int64   `json:"base_avg_wall_ms"`
 	CandAvgWallMS int64   `json:"cand_avg_wall_ms"`
 	WallMSDelta   int64   `json:"wall_ms_delta"`
+	BaseTokens    int64   `json:"base_tokens"`
+	CandTokens    int64   `json:"cand_tokens"`
+	TokensDelta   int64   `json:"tokens_delta"`
 	BaseSummary   string  `json:"base_summary,omitempty"`
 	CandSummary   string  `json:"cand_summary,omitempty"`
 	BaseTrials    []Trial `json:"base_trials,omitempty"`
@@ -202,6 +212,7 @@ type RunDiff struct {
 	PassRateDelta float64    `json:"pass_rate_delta"`
 	CostDeltaUSD  float64    `json:"cost_delta_usd"`
 	WallMSDelta   int64      `json:"wall_ms_delta"`
+	TokensDelta   int64      `json:"tokens_delta"`
 	Cases         []CaseDiff `json:"cases"`
 	OnlyInBase    []string   `json:"only_in_base,omitempty"`
 	OnlyInCand    []string   `json:"only_in_cand,omitempty"`
@@ -507,6 +518,7 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 	var sharedBasePasses, sharedBaseValid, sharedCandPasses, sharedCandValid int
 	var sharedBaseCost, sharedCandCost float64
 	var sharedBaseWall, sharedCandWall int64
+	var sharedBaseTokens, sharedCandTokens int64
 	var comparableCases int
 
 	for id, bc := range baseCases {
@@ -538,6 +550,8 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 			sharedCandCost += cc.TotalCostUSD
 			sharedBaseWall += bc.AvgWallMS
 			sharedCandWall += cc.AvgWallMS
+			sharedBaseTokens += bc.TotalTokens
+			sharedCandTokens += cc.TotalTokens
 		}
 		diff.Cases = append(diff.Cases, CaseDiff{
 			CaseID:        id,
@@ -555,6 +569,9 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 			BaseAvgWallMS: bc.AvgWallMS,
 			CandAvgWallMS: cc.AvgWallMS,
 			WallMSDelta:   cc.AvgWallMS - bc.AvgWallMS,
+			BaseTokens:    bc.TotalTokens,
+			CandTokens:    cc.TotalTokens,
+			TokensDelta:   cc.TotalTokens - bc.TotalTokens,
 			BaseSummary:   bc.Summary,
 			CandSummary:   cc.Summary,
 			BaseTrials:    baseTrials[id],
@@ -576,6 +593,7 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 		diff.ScoreDelta = (sharedCandScore - sharedBaseScore) / float64(comparableCases)
 		diff.CostDeltaUSD = sharedCandCost - sharedBaseCost
 		diff.WallMSDelta = (sharedCandWall - sharedBaseWall) / int64(comparableCases)
+		diff.TokensDelta = sharedCandTokens - sharedBaseTokens
 		var baseRate, candRate float64
 		if sharedBaseValid > 0 {
 			baseRate = float64(sharedBasePasses) / float64(sharedBaseValid)
@@ -620,6 +638,9 @@ func aggregateCases(trials []Trial) []CaseSummary {
 		var wallSum int64
 		for _, t := range ts {
 			cs.TotalCostUSD += t.CostUSD
+			cs.InputTokens += t.InputTokens
+			cs.OutputTokens += t.OutputTokens
+			cs.TotalTokens += t.InputTokens + t.OutputTokens
 			if t.InfraError {
 				cs.InfraErrors++
 				continue
@@ -668,7 +689,8 @@ func scanRunSummary(sc scanner) (RunSummary, error) {
 		&rs.ID, &rs.Role, &rs.FlowRole, &rs.Harness, &rs.Model, &rs.Effort, &rs.PromptName, &rs.PromptHash, &rs.PromptText,
 		&rs.K, &started, &finished, &rs.Notes,
 		&isBase, &rs.CasesCount, &rs.TrialsTotal, &rs.ValidTrials, &rs.Passes,
-		&rs.InfraErrors, &rs.MeanScore, &rs.TotalCostUSD, &avgWall, &rs.TotalTokens,
+		&rs.InfraErrors, &rs.MeanScore, &rs.TotalCostUSD, &avgWall,
+		&rs.TotalInputTokens, &rs.TotalOutputTokens, &rs.TotalTokens,
 	)
 	if err != nil {
 		return RunSummary{}, err

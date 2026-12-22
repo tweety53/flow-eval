@@ -170,17 +170,19 @@ func renderHTML(w http.ResponseWriter, tmpl *template.Template, data any) {
 }
 
 var funcMap = template.FuncMap{
-	"pct":   func(v float64) string { return fmt.Sprintf("%.0f%%", v*100) },
-	"sec":   func(ms int64) string { return fmt.Sprintf("%.1fs", float64(ms)/1000) },
-	"money": func(v float64) string { return fmt.Sprintf("$%.4f", v) },
-	"tok": func(n int64) string {
-		if n >= 1_000_000 {
-			return fmt.Sprintf("%.2fM", float64(n)/1e6)
+	"pct":       func(v float64) string { return fmt.Sprintf("%.0f%%", v*100) },
+	"sec":       func(ms int64) string { return fmt.Sprintf("%.1fs", float64(ms)/1000) },
+	"money":     func(v float64) string { return fmt.Sprintf("$%.4f", v) },
+	"tok":       formatTokens,
+	"signedTok": signedTokens,
+	"tokDeltaClass": func(n int64) string {
+		if n < -500 {
+			return "good"
 		}
-		if n >= 1_000 {
-			return fmt.Sprintf("%.0fk", float64(n)/1e3)
+		if n > 500 {
+			return "bad"
 		}
-		return fmt.Sprintf("%d", n)
+		return "neutral"
 	},
 	"shortHash":   shortHash,
 	"signedScore": func(v float64) string { return fmt.Sprintf("%+.1f", v) },
@@ -321,7 +323,7 @@ var indexTmpl = template.Must(template.New("index").Funcs(funcMap).Parse(`<!doct
     <td>{{.Passes}}/{{.ValidTrials}} <span class="muted small">({{pct .PassRate}})</span></td>
     <td><strong>{{printf "%.1f" .MeanScore}}</strong></td>
     <td>{{money .TotalCostUSD}}</td>
-    <td class="muted">{{tok .TotalTokens}}</td>
+    <td><strong>{{tok .TotalTokens}}</strong><div class="muted small">{{tok .TotalInputTokens}} in · {{tok .TotalOutputTokens}} out</div></td>
     <td>{{sec .AvgWallMS}}</td>
     <td>
       {{if and $base (ne $base .ID)}}
@@ -378,7 +380,8 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`<!doctype 
 <div class="cards">
   <div class="card"><div class="label">Pass Rate</div><div class="value">{{.Summary.Passes}}/{{.Summary.ValidTrials}}</div><div class="sub">{{pct .Summary.PassRate}}</div></div>
   <div class="card"><div class="label">Mean Score</div><div class="value">{{printf "%.1f" .Summary.MeanScore}}</div><div class="sub">out of 100</div></div>
-  <div class="card"><div class="label">Est. Cost</div><div class="value">{{money .Summary.TotalCostUSD}}</div><div class="sub">{{tok .Summary.TotalTokens}} tokens</div></div>
+  <div class="card"><div class="label">Est. Cost</div><div class="value">{{money .Summary.TotalCostUSD}}</div><div class="sub">approx PAYG</div></div>
+  <div class="card"><div class="label">Tokens</div><div class="value">{{tok .Summary.TotalTokens}}</div><div class="sub">{{tok .Summary.TotalInputTokens}} in · {{tok .Summary.TotalOutputTokens}} out</div></div>
   <div class="card"><div class="label">Avg Wall</div><div class="value">{{sec .Summary.AvgWallMS}}</div><div class="sub">k={{.Summary.K}}</div></div>
 </div>
 <details>
@@ -387,7 +390,7 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`<!doctype 
 </details>
 <h2>Cases</h2>
 <table>
-  <thead><tr><th>Case</th><th>Pass</th><th>Score</th><th>Est. Cost</th><th>Avg Wall</th><th>Summary</th></tr></thead>
+  <thead><tr><th>Case</th><th>Pass</th><th>Score</th><th>Est. Cost</th><th>Tokens</th><th>Avg Wall</th><th>Summary</th></tr></thead>
   <tbody>
   {{range .Cases}}
   <tr>
@@ -395,6 +398,7 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`<!doctype 
     <td>{{.Passes}}/{{.ValidTrials}}</td>
     <td>{{printf "%.1f" .MeanScore}}</td>
     <td>{{money .TotalCostUSD}}</td>
+    <td>{{tok .TotalTokens}} <span class="muted small">({{tok .InputTokens}}/{{tok .OutputTokens}})</span></td>
     <td>{{sec .AvgWallMS}}</td>
     <td class="muted">{{.Summary}}</td>
   </tr>
@@ -472,6 +476,11 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
     <div class="sub">{{money .Base.TotalCostUSD}} → {{money .Cand.TotalCostUSD}}</div>
   </div>
   <div class="card">
+    <div class="label">Tokens Δ</div>
+    <div class="value {{tokDeltaClass .TokensDelta}}">{{signedTok .TokensDelta}}</div>
+    <div class="sub">{{tok .Base.TotalTokens}} → {{tok .Cand.TotalTokens}}</div>
+  </div>
+  <div class="card">
     <div class="label">Avg Wall Δ</div>
     <div class="value {{wallDeltaClass .WallMSDelta}}">{{signedSec .WallMSDelta}}</div>
     <div class="sub">{{sec .Base.AvgWallMS}} → {{sec .Cand.AvgWallMS}}</div>
@@ -494,16 +503,17 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
 </details>
 <table>
   <thead>
-    <tr><th>Case</th><th>Status</th><th>Base ({{.Base.Model}})</th><th>Candidate ({{.Cand.Model}})</th><th>Δ Score</th><th>Δ Wall</th><th>Δ Cost</th></tr>
+    <tr><th>Case</th><th>Status</th><th>Base ({{.Base.Model}})</th><th>Candidate ({{.Cand.Model}})</th><th>Δ Score</th><th>Δ Tokens</th><th>Δ Wall</th><th>Δ Cost</th></tr>
   </thead>
   <tbody>
   {{range .Cases}}
   <tr class="{{.Status}}">
     <td><strong>{{.CaseID}}</strong></td>
     <td><span class="badge {{if eq .Status "improved"}}ok{{else if eq .Status "regressed"}}bad{{else if eq .Status "infra"}}warn{{else}}role{{end}}">{{.Status}}</span></td>
-    <td>{{printf "%.1f" .BaseScore}} <span class="muted small">({{.BasePasses}}/{{.BaseValid}} · {{sec .BaseAvgWallMS}} · {{money .BaseCostUSD}})</span></td>
-    <td>{{printf "%.1f" .CandScore}} <span class="muted small">({{.CandPasses}}/{{.CandValid}} · {{sec .CandAvgWallMS}} · {{money .CandCostUSD}})</span></td>
+    <td>{{printf "%.1f" .BaseScore}} <span class="muted small">({{.BasePasses}}/{{.BaseValid}} · {{tok .BaseTokens}} · {{sec .BaseAvgWallMS}} · {{money .BaseCostUSD}})</span></td>
+    <td>{{printf "%.1f" .CandScore}} <span class="muted small">({{.CandPasses}}/{{.CandValid}} · {{tok .CandTokens}} · {{sec .CandAvgWallMS}} · {{money .CandCostUSD}})</span></td>
     <td class="{{scoreClass .ScoreDelta}}">{{signedScore .ScoreDelta}}</td>
+    <td class="{{tokDeltaClass .TokensDelta}}">{{signedTok .TokensDelta}}</td>
     <td class="{{wallDeltaClass .WallMSDelta}}">{{signedSec .WallMSDelta}}</td>
     <td class="{{lowerBetterClass .CostDeltaUSD}}">{{signedMoney .CostDeltaUSD}}</td>
   </tr>
