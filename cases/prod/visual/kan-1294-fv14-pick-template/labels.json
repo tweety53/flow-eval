@@ -6,6 +6,11 @@
     {"summary": "The footer behind \"Use\" is a grey band with a divider on top; the mockup has the button on the plain white screen."},
     {"summary": "The \"Use\" button is narrower than in the mockup: about 25dp side margins instead of 20dp."},
     {"summary": "The \"Pick a template\" title is larger than in the mockup: about 30sp instead of 28sp."},
-    {"summary": "The avatar and text in the \"Cara's workout\" strip sit about 4dp too far right."}
+    {"summary": "The avatar and text in the \"Cara's workout\" strip sit about 4dp too far right."},
+    {"summary": "The header date (\"For Thu ...\") starts about 8dp too far left, closer to the back chevron than in the mockup."},
+    {"summary": "The gap between the \"Pick a template\" title and the tabs is about 6dp larger than in the mockup."},
+    {"summary": "The tab labels (\"Cara's · 3\" and \"Public\") are smaller than in the mockup, by about 1sp."},
+    {"summary": "The selected \"Cara's · 3\" tab pill is taller than in the mockup: 44dp instead of 40dp."},
+    {"summary": "The filter chips (\"Fits her equipment\", \"Exercise\", \"Muscle\") are taller than in the mockup: 44dp instead of 36dp."}
   ]
 }
