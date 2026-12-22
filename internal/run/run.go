@@ -266,7 +266,7 @@ func preparePrompt(ctx context.Context, tmpl *template.Template, c cases.Case, w
 
 func initGitRepo(ctx context.Context, dir string) error {
 	for _, args := range [][]string{
-		{"init", "-q"},
+		{"init", "-q", "-b", "eval-trial"},
 		{"config", "gc.auto", "0"},
 		{"config", "user.name", "flow-eval"},
 		{"config", "user.email", "flow-eval@localhost"},
