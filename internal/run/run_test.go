@@ -58,4 +58,22 @@ func TestExecuteVisualEndToEnd(t *testing.T) {
 	if detail.Summary.Passes != 2 || detail.Summary.MeanScore != 100 {
 		t.Fatalf("unexpected summary: %+v", detail.Summary)
 	}
+
+	// Cancelled context must stop scheduling and return context.Canceled.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = Execute(cctx, Config{
+		Role:       "visual",
+		Harness:    fakeHarness{text: `{"verdict":"match"}`},
+		Model:      "test-model",
+		Effort:     "low",
+		PromptPath: promptFile,
+		K:          3,
+		Parallel:   1,
+		Cases:      []cases.Case{{ID: "c1", Role: "visual", Title: "t", Dir: caseDir}},
+		Store:      st,
+	})
+	if err == nil {
+		t.Fatal("expected error for cancelled context")
+	}
 }

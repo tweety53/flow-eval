@@ -96,3 +96,35 @@ func TestStoreLifecycleAndDiff(t *testing.T) {
 		t.Fatalf("GetRun after delete: got %v, want ErrNotFound", err)
 	}
 }
+
+func TestDiffRunsInfraAndZeroMargin(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	_ = st.CreateRun(ctx, Run{ID: "b", Role: "review", Harness: "claude", Model: "sonnet", Effort: "low", K: 1, StartedAt: now})
+	_ = st.CreateRun(ctx, Run{ID: "c", Role: "review", Harness: "claude", Model: "haiku", Effort: "low", K: 1, StartedAt: now.Add(time.Second)})
+	_ = st.RecordTrial(ctx, Trial{RunID: "b", CaseID: "ok", TrialNum: 1, Passed: true, Score: 90})
+	_ = st.RecordTrial(ctx, Trial{RunID: "c", CaseID: "ok", TrialNum: 1, Passed: true, Score: 91})
+	_ = st.RecordTrial(ctx, Trial{RunID: "b", CaseID: "err", TrialNum: 1, Passed: true, Score: 100})
+	_ = st.RecordTrial(ctx, Trial{RunID: "c", CaseID: "err", TrialNum: 1, InfraError: true, Error: "timeout"})
+
+	// Explicit margin=0 must be respected (not replaced by DefaultDiffMargin), and infra case must not cause false regression.
+	d, err := st.DiffRuns(ctx, "b", "c", 0)
+	if err != nil {
+		t.Fatalf("DiffRuns: %v", err)
+	}
+	if d.Margin != 0 {
+		t.Fatalf("margin = %v, want 0", d.Margin)
+	}
+	if d.Verdict != "improved" || d.ScoreDelta != 1.0 {
+		t.Fatalf("verdict=%q delta=%.1f, want improved/+1.0", d.Verdict, d.ScoreDelta)
+	}
+	if d.Cases[0].CaseID != "err" || d.Cases[0].Status != "infra" {
+		t.Fatalf("expected infra status for err case, got %+v", d.Cases[0])
+	}
+}

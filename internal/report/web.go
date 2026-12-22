@@ -1,6 +1,7 @@
 package report
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"html/template"
@@ -61,7 +62,7 @@ func NewHandler(st *store.Store) http.Handler {
 			Error  string
 		}{Runs: runs, BaseID: baseID, CandID: candID}
 		if baseID != "" && candID != "" {
-			d, err := st.DiffRuns(r.Context(), baseID, candID, 2.0)
+			d, err := st.DiffRuns(r.Context(), baseID, candID, store.DefaultDiffMargin)
 			if err != nil {
 				data.Error = err.Error()
 			} else {
@@ -82,7 +83,7 @@ func NewHandler(st *store.Store) http.Handler {
 	})
 
 	mux.HandleFunc("GET /api/diff", func(w http.ResponseWriter, r *http.Request) {
-		d, err := st.DiffRuns(r.Context(), r.URL.Query().Get("base"), r.URL.Query().Get("cand"), 2.0)
+		d, err := st.DiffRuns(r.Context(), r.URL.Query().Get("base"), r.URL.Query().Get("cand"), store.DefaultDiffMargin)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -95,10 +96,13 @@ func NewHandler(st *store.Store) http.Handler {
 }
 
 func renderHTML(w http.ResponseWriter, tmpl *template.Template, data any) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.Execute(w, data); err != nil {
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(buf.Bytes())
 }
 
 var funcMap = template.FuncMap{
@@ -272,6 +276,8 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
   <div class="card"><div class="label">Cost Δ</div><div class="value">{{signedMoney .CostDeltaUSD}}</div></div>
   <div class="card"><div class="label">Avg Wall Δ</div><div class="value">{{signedSec .WallMSDelta}}</div></div>
 </div>
+  {{if .OnlyInBase}}<p class="muted">Only in base: {{range $i, $c := .OnlyInBase}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
+  {{if .OnlyInCand}}<p class="muted">Only in candidate: {{range $i, $c := .OnlyInCand}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
 <table>
   <thead><tr><th>Status</th><th>Case</th><th>Base</th><th>Candidate</th><th>Δ Score</th><th>Δ Cost</th></tr></thead>
   <tbody>
@@ -295,12 +301,12 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
     <div>
       <h4>Base ({{$.BaseID}})</h4>
       <p class="muted">{{or .BaseSummary "—"}}</p>
-      {{range .BaseTrials}}<pre>#{{.TrialNum}} ({{if .Passed}}PASS{{else}}FAIL{{end}} {{printf "%.1f" .Score}}): {{or .Summary .Error .Output}}</pre>{{end}}
+      {{range .BaseTrials}}<pre>#{{.TrialNum}} ({{if .InfraError}}INFRA{{else if .Passed}}PASS{{else}}FAIL{{end}} {{printf "%.1f" .Score}}): {{or .Summary .Error .Output}}</pre>{{end}}
     </div>
     <div>
       <h4>Candidate ({{$.CandID}})</h4>
       <p class="muted">{{or .CandSummary "—"}}</p>
-      {{range .CandTrials}}<pre>#{{.TrialNum}} ({{if .Passed}}PASS{{else}}FAIL{{end}} {{printf "%.1f" .Score}}): {{or .Summary .Error .Output}}</pre>{{end}}
+      {{range .CandTrials}}<pre>#{{.TrialNum}} ({{if .InfraError}}INFRA{{else if .Passed}}PASS{{else}}FAIL{{end}} {{printf "%.1f" .Score}}): {{or .Summary .Error .Output}}</pre>{{end}}
     </div>
   </div>
 </details>

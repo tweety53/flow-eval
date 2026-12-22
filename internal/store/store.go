@@ -63,8 +63,30 @@ CREATE INDEX IF NOT EXISTS idx_runs_role_started ON runs(role, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_trials_run_case ON trials(run_id, case_id, trial_num);
 `
 
+// DefaultDiffMargin is the default score-point threshold used to classify improvements/regressions.
+const DefaultDiffMargin = 2.0
+
 // ErrNotFound is returned when a requested run or baseline does not exist.
 var ErrNotFound = errors.New("not found")
+
+const runSummarySelect = `
+		SELECT
+			r.id, r.role, r.harness, r.model, r.effort, r.prompt_name, r.prompt_hash,
+			r.k, r.started_at, r.finished_at, r.notes,
+			CASE WHEN b.run_id IS NOT NULL THEN 1 ELSE 0 END AS is_baseline,
+			COUNT(DISTINCT t.case_id) AS cases_count,
+			COUNT(t.id) AS trials_total,
+			COALESCE(SUM(CASE WHEN t.infra_error = 0 THEN 1 ELSE 0 END), 0) AS valid_trials,
+			COALESCE(SUM(CASE WHEN t.infra_error = 0 AND t.passed = 1 THEN 1 ELSE 0 END), 0) AS passes,
+			COALESCE(SUM(CASE WHEN t.infra_error = 1 THEN 1 ELSE 0 END), 0) AS infra_errors,
+			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.score END), 0) AS mean_score,
+			COALESCE(SUM(t.cost_usd), 0) AS total_cost_usd,
+			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.wall_ms END), 0) AS avg_wall_ms,
+			COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS total_tokens
+		FROM runs r
+		LEFT JOIN trials t ON t.run_id = r.id
+		LEFT JOIN baselines b ON b.role = r.role AND b.run_id = r.id
+`
 
 // Store wraps the SQLite database.
 type Store struct {
@@ -280,24 +302,7 @@ func (s *Store) ListRuns(ctx context.Context, role string, limit int) ([]RunSumm
 	if limit <= 0 {
 		limit = 100
 	}
-	query := `
-		SELECT
-			r.id, r.role, r.harness, r.model, r.effort, r.prompt_name, r.prompt_hash,
-			r.k, r.started_at, r.finished_at, r.notes,
-			CASE WHEN b.run_id IS NOT NULL THEN 1 ELSE 0 END AS is_baseline,
-			COUNT(DISTINCT t.case_id) AS cases_count,
-			COUNT(t.id) AS trials_total,
-			COALESCE(SUM(CASE WHEN t.infra_error = 0 THEN 1 ELSE 0 END), 0) AS valid_trials,
-			COALESCE(SUM(CASE WHEN t.infra_error = 0 AND t.passed = 1 THEN 1 ELSE 0 END), 0) AS passes,
-			COALESCE(SUM(CASE WHEN t.infra_error = 1 THEN 1 ELSE 0 END), 0) AS infra_errors,
-			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.score END), 0) AS mean_score,
-			COALESCE(SUM(t.cost_usd), 0) AS total_cost_usd,
-			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.wall_ms END), 0) AS avg_wall_ms,
-			COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS total_tokens
-		FROM runs r
-		LEFT JOIN trials t ON t.run_id = r.id
-		LEFT JOIN baselines b ON b.role = r.role AND b.run_id = r.id
-	`
+	query := runSummarySelect
 	var args []any
 	if role != "" {
 		query += " WHERE r.role = ?"
@@ -325,25 +330,7 @@ func (s *Store) ListRuns(ctx context.Context, role string, limit int) ([]RunSumm
 
 // GetRun returns the full run summary, per-case aggregates, and every trial.
 func (s *Store) GetRun(ctx context.Context, id string) (RunDetail, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT
-			r.id, r.role, r.harness, r.model, r.effort, r.prompt_name, r.prompt_hash,
-			r.k, r.started_at, r.finished_at, r.notes,
-			CASE WHEN b.run_id IS NOT NULL THEN 1 ELSE 0 END AS is_baseline,
-			COUNT(DISTINCT t.case_id) AS cases_count,
-			COUNT(t.id) AS trials_total,
-			COALESCE(SUM(CASE WHEN t.infra_error = 0 THEN 1 ELSE 0 END), 0) AS valid_trials,
-			COALESCE(SUM(CASE WHEN t.infra_error = 0 AND t.passed = 1 THEN 1 ELSE 0 END), 0) AS passes,
-			COALESCE(SUM(CASE WHEN t.infra_error = 1 THEN 1 ELSE 0 END), 0) AS infra_errors,
-			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.score END), 0) AS mean_score,
-			COALESCE(SUM(t.cost_usd), 0) AS total_cost_usd,
-			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.wall_ms END), 0) AS avg_wall_ms,
-			COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS total_tokens
-		FROM runs r
-		LEFT JOIN trials t ON t.run_id = r.id
-		LEFT JOIN baselines b ON b.role = r.role AND b.run_id = r.id
-		WHERE r.id = ?
-		GROUP BY r.id`, id)
+	row := s.db.QueryRowContext(ctx, runSummarySelect+` WHERE r.id = ? GROUP BY r.id`, id)
 	sum, err := scanRunSummary(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RunDetail{}, fmt.Errorf("run %s: %w", id, ErrNotFound)
@@ -438,9 +425,10 @@ func (s *Store) GetBaseline(ctx context.Context, role string) (string, error) {
 }
 
 // DiffRuns compares candID against baseID across their intersecting cases.
+// Negative margin defaults to DefaultDiffMargin; explicit 0 is honored.
 func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin float64) (RunDiff, error) {
-	if margin <= 0 {
-		margin = 2.0
+	if margin < 0 {
+		margin = DefaultDiffMargin
 	}
 	base, err := s.GetRun(ctx, baseID)
 	if err != nil {
@@ -475,6 +463,7 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 	var sharedBasePasses, sharedBaseValid, sharedCandPasses, sharedCandValid int
 	var sharedBaseCost, sharedCandCost float64
 	var sharedBaseWall, sharedCandWall int64
+	var comparableCases int
 
 	for id, bc := range baseCases {
 		cc, ok := candCases[id]
@@ -482,13 +471,29 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 			diff.OnlyInBase = append(diff.OnlyInBase, id)
 			continue
 		}
-		scoreDelta := cc.MeanScore - bc.MeanScore
+		var scoreDelta float64
 		status := "same"
-		switch {
-		case scoreDelta >= margin || (bc.Passes == 0 && cc.Passes > 0):
-			status = "improved"
-		case scoreDelta <= -margin || (bc.Passes > 0 && cc.Passes == 0):
-			status = "regressed"
+		if bc.ValidTrials == 0 || cc.ValidTrials == 0 {
+			status = "infra"
+		} else {
+			scoreDelta = cc.MeanScore - bc.MeanScore
+			switch {
+			case scoreDelta < -margin || (bc.Passes > 0 && cc.Passes == 0 && scoreDelta <= 0):
+				status = "regressed"
+			case scoreDelta > margin || (bc.Passes == 0 && cc.Passes > 0 && scoreDelta >= 0):
+				status = "improved"
+			}
+			comparableCases++
+			sharedBaseScore += bc.MeanScore
+			sharedCandScore += cc.MeanScore
+			sharedBasePasses += bc.Passes
+			sharedBaseValid += bc.ValidTrials
+			sharedCandPasses += cc.Passes
+			sharedCandValid += cc.ValidTrials
+			sharedBaseCost += bc.TotalCostUSD
+			sharedCandCost += cc.TotalCostUSD
+			sharedBaseWall += bc.AvgWallMS
+			sharedCandWall += cc.AvgWallMS
 		}
 		diff.Cases = append(diff.Cases, CaseDiff{
 			CaseID:        id,
@@ -510,16 +515,6 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 			BaseTrials:    baseTrials[id],
 			CandTrials:    candTrials[id],
 		})
-		sharedBaseScore += bc.MeanScore
-		sharedCandScore += cc.MeanScore
-		sharedBasePasses += bc.Passes
-		sharedBaseValid += bc.ValidTrials
-		sharedCandPasses += cc.Passes
-		sharedCandValid += cc.ValidTrials
-		sharedBaseCost += bc.TotalCostUSD
-		sharedCandCost += cc.TotalCostUSD
-		sharedBaseWall += bc.AvgWallMS
-		sharedCandWall += cc.AvgWallMS
 	}
 	for id := range candCases {
 		if _, ok := baseCases[id]; !ok {
@@ -532,10 +527,10 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 		return cmp.Or(statusRank(a.Status)-statusRank(b.Status), cmp.Compare(a.CaseID, b.CaseID))
 	})
 
-	if n := len(diff.Cases); n > 0 {
-		diff.ScoreDelta = (sharedCandScore - sharedBaseScore) / float64(n)
+	if comparableCases > 0 {
+		diff.ScoreDelta = (sharedCandScore - sharedBaseScore) / float64(comparableCases)
 		diff.CostDeltaUSD = sharedCandCost - sharedBaseCost
-		diff.WallMSDelta = (sharedCandWall - sharedBaseWall) / int64(n)
+		diff.WallMSDelta = (sharedCandWall - sharedBaseWall) / int64(comparableCases)
 		var baseRate, candRate float64
 		if sharedBaseValid > 0 {
 			baseRate = float64(sharedBasePasses) / float64(sharedBaseValid)
@@ -548,9 +543,9 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 
 	hasRegression := slices.ContainsFunc(diff.Cases, func(c CaseDiff) bool { return c.Status == "regressed" })
 	switch {
-	case diff.ScoreDelta <= -margin || hasRegression:
+	case diff.ScoreDelta < -margin || hasRegression:
 		diff.Verdict = "regressed"
-	case diff.ScoreDelta >= margin:
+	case diff.ScoreDelta > margin:
 		diff.Verdict = "improved"
 	default:
 		diff.Verdict = "same"
@@ -562,10 +557,12 @@ func statusRank(s string) int {
 	switch s {
 	case "regressed":
 		return 0
-	case "improved":
+	case "infra":
 		return 1
-	default:
+	case "improved":
 		return 2
+	default:
+		return 3
 	}
 }
 

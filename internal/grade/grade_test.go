@@ -45,6 +45,17 @@ func TestGradeReviewScoring(t *testing.T) {
 	if res.Passed || res.Score != 60 {
 		t.Fatalf("clean diff with 1 FP: got passed=%v score=%.1f, want false/60", res.Passed, res.Score)
 	}
+	// Duplicate or unknown matched IDs must not push score above 100; excessive FPs must fail.
+	_ = os.WriteFile(filepath.Join(dir, "labels.json"), []byte(`{"defects":[{"id":"D1","file":"x.go","severity":"critical","summary":"bug"}]}`), 0o644)
+	res, err = GradeReview(context.Background(), c, "report", fakeJudge{
+		out: ReviewJudgeOutput{Matched: []string{"D1", "D1", "BOGUS"}, FalsePositives: []string{"fp1", "fp2", "fp3"}},
+	})
+	if err != nil {
+		t.Fatalf("GradeReview dup/fp: %v", err)
+	}
+	if res.Passed || res.Score > 100 || res.Score <= 0 {
+		t.Fatalf("dup/fp: got passed=%v score=%.1f, want false and 0<score<=100", res.Passed, res.Score)
+	}
 }
 
 func TestGradeVisual(t *testing.T) {
@@ -52,9 +63,9 @@ func TestGradeVisual(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "labels.json"), []byte(`{"verdict":"mismatch","defects":[{"summary":"wrong color"}]}`), 0o644)
 	c := cases.Case{ID: "v1", Role: "visual", Dir: dir}
 
-	res, err := GradeVisual(c, `{"verdict":"mismatch","defects":["wrong color"]}`)
+	res, err := GradeVisual(c, `Element {header} differs.\n{"verdict":"mismatch","defects":["wrong color"]}`)
 	if err != nil || !res.Passed || res.Score != 100 {
-		t.Fatalf("mismatch hit: res=%+v err=%v", res, err)
+		t.Fatalf("mismatch hit with prose braces: res=%+v err=%v", res, err)
 	}
 	res, err = GradeVisual(c, `{"verdict":"match","defects":[]}`)
 	if err != nil || res.Passed || res.Score != 0 {

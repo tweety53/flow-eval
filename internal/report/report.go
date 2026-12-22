@@ -3,6 +3,7 @@
 package report
 
 import (
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
 	"io"
@@ -14,11 +15,10 @@ import (
 
 // WriteJSON encodes v as indented JSON.
 func WriteJSON(w io.Writer, v any) error {
-	data, err := json.Marshal(v, json.Deterministic(true))
+	data, err := json.Marshal(v, json.Deterministic(true), jsontext.WithIndent("  "))
 	if err != nil {
 		return err
 	}
-	// Pretty-print with 2-space indent via jsontext or standard formatting.
 	_, err = fmt.Fprintf(w, "%s\n", data)
 	return err
 }
@@ -156,8 +156,9 @@ func shortHash(h string) string {
 
 func truncate(s string, max int) string {
 	s = strings.ReplaceAll(strings.TrimSpace(s), "\n", " ")
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max-1] + "…"
+	return string(runes[:max-1]) + "…"
 }

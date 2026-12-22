@@ -214,7 +214,10 @@ func listCmd(args []string) int {
 		return 2
 	}
 	if *asJSON {
-		_ = report.WriteJSON(os.Stdout, runs)
+		if err := report.WriteJSON(os.Stdout, runs); err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval list: %v\n", err)
+			return 2
+		}
 		return 0
 	}
 	report.WriteRunList(os.Stdout, runs)
@@ -245,7 +248,10 @@ func showCmd(args []string) int {
 		return 2
 	}
 	if *asJSON {
-		_ = report.WriteJSON(os.Stdout, detail)
+		if err := report.WriteJSON(os.Stdout, detail); err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval show: %v\n", err)
+			return 2
+		}
 		return 0
 	}
 	report.WriteRunDetail(os.Stdout, detail)
@@ -254,7 +260,7 @@ func showCmd(args []string) int {
 
 func diffCmd(args []string) int {
 	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
-	margin := fs.Float64("margin", 2.0, "score delta threshold in points")
+	margin := fs.Float64("margin", store.DefaultDiffMargin, "score delta threshold in points")
 	strict := fs.Bool("strict", false, "fail if the two runs have different case sets")
 	asJSON := fs.Bool("json", false, "output JSON")
 	dbPath := fs.String("db", defaultDB, "SQLite database path")
@@ -301,7 +307,10 @@ func diffCmd(args []string) int {
 		return 2
 	}
 	if *asJSON {
-		_ = report.WriteJSON(os.Stdout, diff)
+		if err := report.WriteJSON(os.Stdout, diff); err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval diff: %v\n", err)
+			return 2
+		}
 	} else {
 		report.WriteRunDiff(os.Stdout, diff)
 	}
@@ -376,17 +385,34 @@ func serveCmd(args []string) int {
 	}
 	defer st.Close()
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	fmt.Printf("flow-eval dashboard listening on http://%s (db: %s)\n", *addr, *dbPath)
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           report.NewHandler(st),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		fmt.Fprintf(os.Stderr, "flow-eval serve: %v\n", err)
-		return 2
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		return 0
+	case err := <-errCh:
+		if err != nil && err != http.ErrServerClosed {
+			fmt.Fprintf(os.Stderr, "flow-eval serve: %v\n", err)
+			return 2
+		}
+		return 0
 	}
-	return 0
 }
 
 func casesCmd(args []string) int {
@@ -403,7 +429,10 @@ func casesCmd(args []string) int {
 		return 2
 	}
 	if *asJSON {
-		_ = report.WriteJSON(os.Stdout, valid)
+		if err := report.WriteJSON(os.Stdout, valid); err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval cases: %v\n", err)
+			return 2
+		}
 	} else {
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "ROLE\tID\tTITLE\tTAGS")

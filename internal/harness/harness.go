@@ -69,7 +69,7 @@ func (Claude) Run(ctx context.Context, req Request) (Response, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return Response{}, fmt.Errorf("claude: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return Response{}, fmt.Errorf("claude: %w: %s", err, cliErrDetail(stderr.String(), stdout.String()))
 	}
 	return parseClaudeJSON(stdout.Bytes())
 }
@@ -106,6 +106,9 @@ type Agy struct{}
 func (Agy) Name() string { return "agy" }
 
 func (Agy) Run(ctx context.Context, req Request) (Response, error) {
+	if len(req.Prompt) > 100<<10 {
+		return Response{}, fmt.Errorf("agy: prompt length %d exceeds CLI arg limit", len(req.Prompt))
+	}
 	args := []string{"--output-format", "json", "--disable-slash-commands"}
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
@@ -113,7 +116,9 @@ func (Agy) Run(ctx context.Context, req Request) (Response, error) {
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}
-	if !req.DisableTools {
+	if req.DisableTools {
+		args = append(args, "--mode", "plan", "--sandbox")
+	} else {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	args = append(args, "-p", req.Prompt)
@@ -122,9 +127,20 @@ func (Agy) Run(ctx context.Context, req Request) (Response, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return Response{}, fmt.Errorf("agy: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return Response{}, fmt.Errorf("agy: %w: %s", err, cliErrDetail(stderr.String(), stdout.String()))
 	}
 	return parseAgyJSON(stdout.Bytes())
+}
+
+func cliErrDetail(stderr, stdout string) string {
+	if s := strings.TrimSpace(stderr); s != "" {
+		return s
+	}
+	s := strings.TrimSpace(stdout)
+	if len(s) > 300 {
+		return s[:300] + "…"
+	}
+	return s
 }
 
 func parseAgyJSON(data []byte) (Response, error) {

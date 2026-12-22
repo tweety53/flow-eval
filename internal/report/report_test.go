@@ -49,7 +49,7 @@ func TestReportFormattingAndWebHandler(t *testing.T) {
 		{"/runs/r2", "all green"},
 		{"/diff?base=r1&cand=r2", "improved"},
 		{"/api/runs", `"r2"`},
-		{"/api/diff?base=r1&cand=r2", `"verdict":"improved"`},
+		{"/api/diff?base=r1&cand=r2", `"verdict": "improved"`},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		rec := httptest.NewRecorder()

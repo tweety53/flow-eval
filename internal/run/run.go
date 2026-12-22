@@ -4,10 +4,11 @@ package run
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,7 +69,9 @@ func Execute(ctx context.Context, cfg Config) (string, error) {
 	promptHash := hex.EncodeToString(sum[:])
 
 	started := nowFn().UTC()
-	id := fmt.Sprintf("%s-%s-%s-%s", started.Format("20060102T150405Z"), cfg.Role, sanitize(cfg.Model), sanitize(cfg.Effort))
+	var suffix [3]byte
+	_, _ = rand.Read(suffix[:])
+	id := fmt.Sprintf("%s-%s-%s-%s-%x", started.Format("20060102T150405Z"), cfg.Role, sanitize(cfg.Model), sanitize(cfg.Effort), suffix)
 
 	if err := cfg.Store.CreateRun(ctx, store.Run{
 		ID:         id,
@@ -99,31 +102,45 @@ func Execute(ctx context.Context, cfg Config) (string, error) {
 	sem := make(chan struct{}, cfg.Parallel)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	var storeErr error
 	done := 0
 	total := len(jobs)
 
 	for _, j := range jobs {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break
+		}
+		if ctx.Err() != nil {
+			<-sem
+			break
+		}
 		wg.Add(1)
 		go func(j job) {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
 
 			trial := runTrial(ctx, cfg, tmpl, id, j.c, j.trialNum)
-			_ = cfg.Store.RecordTrial(context.Background(), trial)
+			recErr := cfg.Store.RecordTrial(context.Background(), trial)
 
 			mu.Lock()
-			done++
-			cur := done
-			mu.Unlock()
-			if cfg.OnProgress != nil {
-				cfg.OnProgress(cur, total, trial)
+			if recErr != nil {
+				storeErr = errors.Join(storeErr, recErr)
 			}
+			done++
+			if cfg.OnProgress != nil {
+				cfg.OnProgress(done, total, trial)
+			}
+			mu.Unlock()
 		}(j)
 	}
 	wg.Wait()
-	_ = cfg.Store.FinishRun(context.Background(), id, nowFn().UTC())
-	return id, nil
+	finErr := cfg.Store.FinishRun(context.Background(), id, nowFn().UTC())
+	return id, errors.Join(ctx.Err(), storeErr, finErr)
 }
 
 func runTrial(ctx context.Context, cfg Config, tmpl *template.Template, runID string, c cases.Case, trialNum int) store.Trial {
@@ -143,7 +160,7 @@ func runTrial(ctx context.Context, cfg Config, tmpl *template.Template, runID st
 	}
 	defer os.RemoveAll(workDir)
 
-	prompt, disableTools, err := preparePrompt(tmpl, c, workDir)
+	prompt, disableTools, err := preparePrompt(tctx, tmpl, c, workDir)
 	if err != nil {
 		t.InfraError = true
 		t.Error = err.Error()
@@ -169,17 +186,21 @@ func runTrial(ctx context.Context, cfg Config, tmpl *template.Template, runID st
 		return t
 	}
 
+	gradeCtx, gradeCancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer gradeCancel()
+
 	var g grade.Result
 	switch c.Role {
 	case "impl":
-		g, err = grade.GradeImpl(tctx, c, workDir)
+		g, err = grade.GradeImpl(gradeCtx, c, workDir)
 	case "review":
-		g, err = grade.GradeReview(tctx, c, resp.Text, cfg.Judge)
+		g, err = grade.GradeReview(gradeCtx, c, resp.Text, cfg.Judge)
 	case "visual":
 		g, err = grade.GradeVisual(c, resp.Text)
 	default:
 		err = fmt.Errorf("unsupported role %q", c.Role)
 	}
+	t.CostUSD += g.JudgeCost
 	if err != nil {
 		t.InfraError = true
 		t.Error = "grade: " + err.Error()
@@ -194,7 +215,7 @@ func runTrial(ctx context.Context, cfg Config, tmpl *template.Template, runID st
 	return t
 }
 
-func preparePrompt(tmpl *template.Template, c cases.Case, workDir string) (prompt string, disableTools bool, err error) {
+func preparePrompt(ctx context.Context, tmpl *template.Template, c cases.Case, workDir string) (prompt string, disableTools bool, err error) {
 	data := map[string]string{
 		"ID":          c.ID,
 		"Title":       c.Title,
@@ -206,10 +227,10 @@ func preparePrompt(tmpl *template.Template, c cases.Case, workDir string) (promp
 		if err != nil {
 			return "", false, err
 		}
-		if err := copyDir(filepath.Join(c.Dir, "fixture"), workDir); err != nil {
+		if err := os.CopyFS(workDir, os.DirFS(filepath.Join(c.Dir, "fixture"))); err != nil {
 			return "", false, err
 		}
-		if err := initGitRepo(workDir); err != nil {
+		if err := initGitRepo(ctx, workDir); err != nil {
 			return "", false, err
 		}
 		data["Task"] = string(task)
@@ -222,10 +243,18 @@ func preparePrompt(tmpl *template.Template, c cases.Case, workDir string) (promp
 		data["Diff"] = string(diff)
 		disableTools = true
 	case "visual":
-		mockupAbs, _ := filepath.Abs(filepath.Join(c.Dir, "mockup.png"))
-		captureAbs, _ := filepath.Abs(filepath.Join(c.Dir, "capture.png"))
-		data["Mockup"] = mockupAbs
-		data["Capture"] = captureAbs
+		// Copy only the two PNGs into workDir so the agent cannot read sibling labels.json.
+		for _, name := range []string{"mockup.png", "capture.png"} {
+			raw, err := os.ReadFile(filepath.Join(c.Dir, name))
+			if err != nil {
+				return "", false, err
+			}
+			if err := os.WriteFile(filepath.Join(workDir, name), raw, 0o644); err != nil {
+				return "", false, err
+			}
+		}
+		data["Mockup"] = filepath.Join(workDir, "mockup.png")
+		data["Capture"] = filepath.Join(workDir, "capture.png")
 		disableTools = false // model needs Read tool to inspect PNG files
 	}
 	var buf bytes.Buffer
@@ -235,7 +264,7 @@ func preparePrompt(tmpl *template.Template, c cases.Case, workDir string) (promp
 	return buf.String(), disableTools, nil
 }
 
-func initGitRepo(dir string) error {
+func initGitRepo(ctx context.Context, dir string) error {
 	for _, args := range [][]string{
 		{"init", "-q"},
 		{"config", "gc.auto", "0"},
@@ -244,37 +273,13 @@ func initGitRepo(dir string) error {
 		{"add", "-A"},
 		{"commit", "-q", "-m", "fixture"},
 	} {
-		cmd := exec.Command("git", args...)
+		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, string(out))
 		}
 	}
 	return nil
-}
-
-func copyDir(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil || rel == "." {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		return os.WriteFile(target, data, 0o644)
-	})
 }
 
 func sanitize(s string) string {
