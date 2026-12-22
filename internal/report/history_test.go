@@ -624,20 +624,38 @@ func TestRow_ShowsWhatChanged(t *testing.T) {
 }
 
 func TestRunRow_ShowsAverageTimeAndPricePerCase(t *testing.T) {
-	// Two trials of a cost no more per case, and the judge's price is left out.
+	// Trials of a cost no more per case, and the judge's price is left out.
 	cheap := spending(trial("a", 100), 0.25, 30)
 	cheap.JudgeCostUSD = 5
-	page := pageOf("", visualRun("1", "m", 0, "", cheap, cheap, spending(trial("b", 100), 0.05, 60)))
+	// An infra error counts neither towards a case's time nor its price.
+	infra := spending(trial("a", 0), 0, 0)
+	infra.InfraError = true
+	// A case with nothing scored is left out of both averages.
+	unscored := spending(trial("c", 0), 9, 900)
+	unscored.InfraError = true
+	page := pageOf("",
+		visualRun("1", "m", 0, "", cheap, cheap, infra, spending(trial("b", 100), 0.05, 60), unscored),
+		both(
+			visualRun("2", "m", 1, "", spending(trial("a", 100), 0.25, 60), spending(trial("b", 100), 0.05, 120)),
+			visualRun("2f", "m", 1, "visual-verify", unscored),
+		),
+	)
 	var b strings.Builder
 	if err := historyTmpl.Execute(&b, page); err != nil {
 		t.Fatal(err)
 	}
-	_, row, _ := strings.Cut(b.String(), `<details class="run"`)
-	row, _, _ = strings.Cut(row, "</summary>")
-	text := strings.Join(strings.Fields(html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString("<details"+row, " "))), " ")
-	// The side with flow did not run.
-	if want := "1 Dec 09:00 m low 2/2 first run 45 s · $0.15 per case –"; text != want {
-		t.Errorf("run row = %q, want %q", text, want)
+	var got []string
+	for _, row := range strings.Split(b.String(), `<details class="run"`)[1:] {
+		row, _, _ = strings.Cut(row, "</summary>")
+		text := html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString("<details"+row, " "))
+		got = append(got, strings.Join(strings.Fields(text), " "))
+	}
+	want := []string{ // newest first
+		"2 Dec 09:00 m low 2/2 same 90 s · $0.15 per case 100% slower 0/0 1 not scored",
+		"1 Dec 09:00 m low 2/2 1 not scored 45 s · $0.15 per case –", // the side with flow did not run
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("run rows = %q, want %q", got, want)
 	}
 }
 

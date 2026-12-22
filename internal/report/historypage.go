@@ -80,7 +80,7 @@ type laneView struct {
 	Worse, Better, Unscored int
 	Text                    string // shown when nothing got worse, better, or stayed unscored
 	Seconds                 string // average per scored case
-	PerCase                 string // average model price of one trial of a scored case
+	PerCase                 string // average model price per scored case, over the trials Seconds averages
 	Price                   string
 	Judge                   string // the judge's price, which Price leaves out
 	Drift                   string

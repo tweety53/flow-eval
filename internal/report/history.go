@@ -64,6 +64,8 @@ type cell struct {
 	score      float64
 	sec        float64    // average per trial
 	cost       float64    // all trials
+	infra      int        // trials lost to an infra error, which are not scored
+	infraCost  float64    // what those cost
 	judge      store.Cost // what the judge of those trials cost
 	trials     int
 	totals     trace.Totals // all trials
@@ -73,8 +75,9 @@ type cell struct {
 	pastScores []string
 }
 
-// costPerTrial returns the average price of a trial, without its judge's.
-func (c *cell) costPerTrial() float64 { return c.cost / float64(c.trials) }
+// costPerTrial returns the average price of a scored trial, without its judge's. Only a scored cell
+// has one.
+func (c *cell) costPerTrial() float64 { return (c.cost - c.infraCost) / float64(c.trials-c.infra) }
 
 // launch is one row of the history: every run one `run` command recorded for one case kind.
 type launch struct {
@@ -205,6 +208,8 @@ func newCell(r store.Run, trials []store.Trial) *cell {
 		c.judge.Add(t.Cost)
 		totals = append(totals, t.Totals)
 		if t.InfraError {
+			c.infra++
+			c.infraCost += t.CostUSD
 			continue
 		}
 		scored++
