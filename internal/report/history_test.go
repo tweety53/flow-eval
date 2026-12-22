@@ -604,7 +604,7 @@ func TestRow_ShowsWhatChanged(t *testing.T) {
 	)
 	first, worse, sided, calm := page.Rows[3], page.Rows[2], page.Rows[1], page.Rows[0]
 
-	want := laneView{Ran: true, Passed: 1, Scored: 2, Worse: 2, Seconds: "20 s", Price: "$2.00", Drift: "100% slower",
+	want := laneView{Ran: true, Passed: 1, Scored: 2, Worse: 2, Seconds: "20 s", PerCase: "$1.00", Price: "$2.00", Drift: "100% slower",
 		Activity: []string{"turns and tool calls not recorded"}}
 	if got := worse.Suites[0].Lanes[noFlow]; !reflect.DeepEqual(got, want) {
 		t.Errorf("lane = %+v, want %+v", got, want)
@@ -620,6 +620,24 @@ func TestRow_ShowsWhatChanged(t *testing.T) {
 	}
 	if worse.Compare || !sided.Compare {
 		t.Errorf("compare link: one side %v, both sides %v", worse.Compare, sided.Compare)
+	}
+}
+
+func TestRunRow_ShowsAverageTimeAndPricePerCase(t *testing.T) {
+	// Two trials of a cost no more per case, and the judge's price is left out.
+	cheap := spending(trial("a", 100), 0.25, 30)
+	cheap.JudgeCostUSD = 5
+	page := pageOf("", visualRun("1", "m", 0, "", cheap, cheap, spending(trial("b", 100), 0.05, 60)))
+	var b strings.Builder
+	if err := historyTmpl.Execute(&b, page); err != nil {
+		t.Fatal(err)
+	}
+	_, row, _ := strings.Cut(b.String(), `<details class="run"`)
+	row, _, _ = strings.Cut(row, "</summary>")
+	text := strings.Join(strings.Fields(html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString("<details"+row, " "))), " ")
+	// The side with flow did not run.
+	if want := "1 Dec 09:00 m low 2/2 first run 45 s · $0.15 per case –"; text != want {
+		t.Errorf("run row = %q, want %q", text, want)
 	}
 }
 

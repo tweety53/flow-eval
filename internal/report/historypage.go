@@ -80,6 +80,7 @@ type laneView struct {
 	Worse, Better, Unscored int
 	Text                    string // shown when nothing got worse, better, or stayed unscored
 	Seconds                 string // average per scored case
+	PerCase                 string // average model price of one trial of a scored case
 	Price                   string
 	Judge                   string // the judge's price, which Price leaves out
 	Drift                   string
@@ -356,7 +357,7 @@ func (l *launch) lane(suite string, side int) laneView {
 	var v laneView
 	var cells []*cell
 	first, same := 0, 0
-	var sec, cost float64
+	var sec, cost, perCase float64
 	var judge store.Cost
 	var totals []trace.Totals
 	for _, key := range l.keys(suite) {
@@ -371,6 +372,7 @@ func (l *launch) lane(suite string, side int) laneView {
 		if c.scored {
 			v.Scored++
 			sec += c.sec
+			perCase += c.costPerTrial()
 		}
 		if c.pass {
 			v.Passed++
@@ -403,6 +405,7 @@ func (l *launch) lane(suite string, side int) laneView {
 	}
 	if v.Scored > 0 {
 		v.Seconds = seconds(sec / float64(v.Scored))
+		v.PerCase = price(perCase / float64(v.Scored))
 	}
 	v.Price = price(cost)
 	v.Judge = judgeLine(judge)
@@ -544,7 +547,8 @@ var historyTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("history"
 {{- end}}
 <div class="g cols"><span>Runs</span>{{range .Sides}}<span>{{.}}</span>{{end}}</div>
 {{- range .Rows}}
-<details class="run" id="{{.ID}}"><summary class="g"><span class="n"><b>{{.When}}</b> &nbsp;<span class="muted">{{.Model}}{{with .Note}}, {{.}}{{end}}</span></span>{{range .Lanes}}{{template "lane" .}}{{end}}</summary><div class="in">
+<details class="run" id="{{.ID}}"><summary class="g"><span class="n"><b>{{.When}}</b> &nbsp;<span class="muted">{{.Model}}{{with .Note}}, {{.}}{{end}}</span></span>{{range .Lanes}}<div>{{template "lane" .}}
+{{- if .Seconds}}<div class="small muted">{{.Seconds}} · {{.PerCase}} per case{{with .Drift}} <span class="drift">{{.}}</span>{{end}}</div>{{end}}</div>{{end}}</summary><div class="in">
 {{- range $suite := .Suites}}
 <details{{if .Open}} open{{end}}><summary class="g"><span class="n">{{.Name}} &nbsp;<span class="small muted">cases/{{$.Kind}}/{{.Name}}/</span></span>
 {{- range $side, $lane := .Lanes}}<div>{{with index $suite.Runs $side}}<a class="open small" href="/runs/{{.}}">Open run</a>{{end}}{{template "lane" $lane}}{{if $lane.Ran}}{{template "spend" $lane}}{{end}}</div>{{end}}</summary><div class="case">
