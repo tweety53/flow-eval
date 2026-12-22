@@ -2,6 +2,28 @@ package harness
 
 import "testing"
 
+func TestNewHarness(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"claude", "claude"},
+		{"claude-code", "claude"},
+		{"agy", "agy"},
+	} {
+		h, err := New(tc.in)
+		if err != nil {
+			t.Fatalf("New(%q): %v", tc.in, err)
+		}
+		if h.Name() != tc.want {
+			t.Fatalf("New(%q).Name() = %q, want %q", tc.in, h.Name(), tc.want)
+		}
+	}
+	if _, err := New("codex"); err == nil {
+		t.Fatal("expected error for unsupported harness codex")
+	}
+}
+
 func TestParseClaudeJSON(t *testing.T) {
 	raw := []byte(`{"result":"ok","is_error":false,"total_cost_usd":0.012,"usage":{"input_tokens":100,"output_tokens":40,"cache_read_input_tokens":50}}`)
 	resp, err := parseClaudeJSON(raw)
@@ -13,13 +35,16 @@ func TestParseClaudeJSON(t *testing.T) {
 	}
 }
 
-func TestParseCodexJSONL(t *testing.T) {
-	raw := []byte("{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"hello\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":200,\"output_tokens\":30}}\n")
-	resp, err := parseCodexJSONL(raw)
+func TestParseAgyJSON(t *testing.T) {
+	raw := []byte(`{"conversation_id":"abc","status":"SUCCESS","response":"OK\n","usage":{"input_tokens":200,"output_tokens":21,"thinking_tokens":19,"cache_read_tokens":50}}`)
+	resp, err := parseAgyJSON(raw)
 	if err != nil {
-		t.Fatalf("parseCodexJSONL: %v", err)
+		t.Fatalf("parseAgyJSON: %v", err)
 	}
-	if resp.Text != "hello" || resp.InputTokens != 200 || resp.OutputTokens != 30 {
+	if resp.Text != "OK\n" || resp.InputTokens != 250 || resp.OutputTokens != 40 {
 		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if _, err := parseAgyJSON([]byte(`{"status":"ERROR","error":"quota exceeded"}`)); err == nil {
+		t.Fatal("expected error for non-SUCCESS status")
 	}
 }

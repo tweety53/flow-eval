@@ -1,4 +1,4 @@
-// Package harness invokes an agent CLI (claude-code or codex) and extracts text, tokens, and cost.
+// Package harness invokes an agent CLI (claude or agy) and extracts text, tokens, and cost.
 package harness
 
 import (
@@ -33,25 +33,28 @@ type Harness interface {
 	Run(ctx context.Context, req Request) (Response, error)
 }
 
-// New returns the named harness adapter ("claude-code" or "codex").
+// New returns the named harness adapter ("claude" or "agy"; "claude-code" is accepted as an alias for "claude").
 func New(name string) (Harness, error) {
 	switch name {
-	case "claude-code":
+	case "claude", "claude-code":
 		return Claude{}, nil
-	case "codex":
-		return Codex{}, nil
+	case "agy":
+		return Agy{}, nil
 	default:
-		return nil, fmt.Errorf("unknown harness %q: want claude-code or codex", name)
+		return nil, fmt.Errorf("unknown harness %q: want claude or agy", name)
 	}
 }
 
 // Claude runs the `claude` CLI in print JSON mode.
 type Claude struct{}
 
-func (Claude) Name() string { return "claude-code" }
+func (Claude) Name() string { return "claude" }
 
 func (Claude) Run(ctx context.Context, req Request) (Response, error) {
-	args := []string{"-p", "--output-format", "json", "--model", req.Model}
+	args := []string{"-p", "--output-format", "json"}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
+	}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}
@@ -97,56 +100,58 @@ func parseClaudeJSON(data []byte) (Response, error) {
 	}, nil
 }
 
-// Codex runs the `codex exec` CLI in JSONL mode.
-type Codex struct{}
+// Agy runs the `agy` CLI in print JSON mode.
+type Agy struct{}
 
-func (Codex) Name() string { return "codex" }
+func (Agy) Name() string { return "agy" }
 
-func (Codex) Run(ctx context.Context, req Request) (Response, error) {
-	args := []string{"exec", "--json", "--model", req.Model}
-	if !req.DisableTools {
-		args = append(args, "--full-auto")
+func (Agy) Run(ctx context.Context, req Request) (Response, error) {
+	args := []string{"--output-format", "json", "--disable-slash-commands"}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
 	}
-	args = append(args, "-")
-	cmd := exec.CommandContext(ctx, "codex", args...)
+	if req.Effort != "" {
+		args = append(args, "--effort", req.Effort)
+	}
+	if !req.DisableTools {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	args = append(args, "-p", req.Prompt)
+	cmd := exec.CommandContext(ctx, "agy", args...)
 	cmd.Dir = req.WorkDir
-	cmd.Stdin = strings.NewReader(req.Prompt)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return Response{}, fmt.Errorf("codex: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return Response{}, fmt.Errorf("agy: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	return parseCodexJSONL(stdout.Bytes())
+	return parseAgyJSON(stdout.Bytes())
 }
 
-func parseCodexJSONL(data []byte) (Response, error) {
-	var res Response
-	for line := range strings.SplitSeq(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		var ev struct {
-			Type string `json:"type"`
-			Item struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"item"`
-			Usage struct {
-				InputTokens  int64 `json:"input_tokens"`
-				OutputTokens int64 `json:"output_tokens"`
-			} `json:"usage"`
-		}
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			continue
-		}
-		if ev.Type == "item.completed" && ev.Item.Type == "agent_message" && ev.Item.Text != "" {
-			res.Text = ev.Item.Text
-		}
-		if ev.Type == "turn.completed" {
-			res.InputTokens += ev.Usage.InputTokens
-			res.OutputTokens += ev.Usage.OutputTokens
-		}
+func parseAgyJSON(data []byte) (Response, error) {
+	var msg struct {
+		Status   string `json:"status"`
+		Response string `json:"response"`
+		Error    string `json:"error"`
+		Usage    struct {
+			InputTokens     int64 `json:"input_tokens"`
+			OutputTokens    int64 `json:"output_tokens"`
+			ThinkingTokens  int64 `json:"thinking_tokens"`
+			CacheReadTokens int64 `json:"cache_read_tokens"`
+		} `json:"usage"`
 	}
-	return res, nil
+	if err := json.Unmarshal(data, &msg); err != nil {
+		return Response{}, fmt.Errorf("parse agy output: %w", err)
+	}
+	if msg.Status != "" && !strings.EqualFold(msg.Status, "SUCCESS") {
+		detail := strings.TrimSpace(msg.Error)
+		if detail == "" {
+			detail = strings.TrimSpace(msg.Response)
+		}
+		return Response{}, fmt.Errorf("agy status %s: %s", msg.Status, detail)
+	}
+	return Response{
+		Text:         msg.Response,
+		InputTokens:  msg.Usage.InputTokens + msg.Usage.CacheReadTokens,
+		OutputTokens: msg.Usage.OutputTokens + msg.Usage.ThinkingTokens,
+	}, nil
 }

@@ -77,7 +77,7 @@ func usage(w io.Writer) {
 func runCmd(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	role := fs.String("role", "", "role: impl, review, or visual")
-	harnessName := fs.String("harness", "claude-code", "harness: claude-code or codex")
+	harnessName := fs.String("harness", "claude", "harness: claude or agy")
 	model := fs.String("model", "", "model name (e.g. sonnet, haiku, opus)")
 	effort := fs.String("effort", "low", "effort level")
 	k := fs.Int("k", 1, "trials per case")
@@ -86,6 +86,7 @@ func runCmd(args []string) int {
 	root := fs.String("root", "cases", "cases root directory")
 	promptPath := fs.String("prompt", "", "custom prompt template path (default: prompts/<role>.md)")
 	dbPath := fs.String("db", defaultDB, "SQLite database path")
+	judgeHarnessName := fs.String("judge-harness", "claude", "harness used by the review judge: claude or agy")
 	judgeModel := fs.String("judge-model", "sonnet", "model used by the review judge")
 	judgeEffort := fs.String("judge-effort", "low", "effort used by the review judge")
 	notes := fs.String("notes", "", "optional run note")
@@ -138,8 +139,13 @@ func runCmd(args []string) int {
 
 	var judge grade.Judge
 	if *role == "review" {
+		jh, err := harness.New(*judgeHarnessName)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval run: invalid --judge-harness: %v\n", err)
+			return 2
+		}
 		judge = grade.HarnessJudge{
-			Harness: harness.Claude{},
+			Harness: jh,
 			Model:   *judgeModel,
 			Effort:  *judgeEffort,
 		}
