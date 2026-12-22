@@ -237,6 +237,15 @@ func TestHistoryPages_KeepKindsApart(t *testing.T) {
 			t.Errorf("prod page misses %q", want)
 		}
 	}
+	// Every suite links to each side's run, and a run page leads back to its own history.
+	for _, id := range []string{"base", "flow"} {
+		if want := `href="/runs/` + id + `">Open run</a>`; !strings.Contains(page, want) {
+			t.Errorf("prod page misses the suite link %q", want)
+		}
+		if detail := get(t, h, "/runs/"+id); !strings.Contains(detail, `href="/prod"`) {
+			t.Errorf("run %s has no way back to the prod history", id)
+		}
+	}
 	if strings.Contains(page, `id="G"`) {
 		t.Error("prod page shows a generic launch")
 	}

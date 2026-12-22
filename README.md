@@ -53,7 +53,7 @@ The Generic and Prod pages show the same thing for their own cases, and are neve
 
 - **Health**: the share of cases passing, by each case's latest scored result per model and flow side. A partial run updates only the cases it ran. With `-k` above 1 a case passes when more than half of its scored trials pass. A model drops out when it has not run in the 30 days before the latest counted run, and a deleted case no longer counts.
 - **Chart**: health after each run, in total or per suite and model.
-- **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
+- **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Inside an expanded run, each suite has an **Open run** link per side to that run's page (`/runs/{id}`: cases, trials, output, patch and log), which links back. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
 
 A page shows the latest 200 launches. Runs recorded before launches existed are generic; those of different suites with the same harness, model, effort and flow side that started within 10 minutes are shown as one launch.
 

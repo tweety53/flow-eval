@@ -65,6 +65,7 @@ type suiteView struct {
 	Name  string
 	Open  bool
 	Lanes [sides]laneView
+	Runs  [sides][]string // run ids, linked to their detail pages
 	Cases []caseView
 }
 
@@ -307,6 +308,7 @@ func newRow(l *launch, repos map[caseKey]string) rowView {
 		suite := suiteView{Name: name, Open: l.note != ""}
 		for side := range sides {
 			suite.Lanes[side] = l.lane(name, side)
+			suite.Runs[side] = l.runs[side][name]
 		}
 		for _, key := range keys {
 			view := caseView{ID: key.id, Repo: repos[key]}
@@ -323,7 +325,7 @@ func newRow(l *launch, repos map[caseKey]string) rowView {
 			suite.Cases = append(suite.Cases, view)
 		}
 		row.Suites = append(row.Suites, suite)
-		if l.runs[noFlow][name] != "" && l.runs[withFlow][name] != "" {
+		if l.runs[noFlow][name] != nil && l.runs[withFlow][name] != nil {
 			row.Compare = true
 		}
 	}
@@ -501,9 +503,9 @@ var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
 <div class="g cols"><span>Runs</span>{{range .Sides}}<span>{{.}}</span>{{end}}</div>
 {{- range .Rows}}
 <details class="run" id="{{.ID}}"><summary class="g"><span class="n"><b>{{.When}}</b> &nbsp;<span class="muted">{{.Model}}{{with .Note}}, {{.}}{{end}}</span></span>{{range .Lanes}}{{template "lane" .}}{{end}}</summary><div class="in">
-{{- range .Suites}}
+{{- range $suite := .Suites}}
 <details{{if .Open}} open{{end}}><summary class="g"><span class="n">{{.Name}} &nbsp;<span class="small muted">cases/{{$.Kind}}/{{.Name}}/</span></span>
-{{- range .Lanes}}{{if .Ran}}<div>{{template "lane" .}}{{template "spend" .}}</div>{{else}}{{template "lane" .}}{{end}}{{end}}</summary><div class="case">
+{{- range $side, $lane := .Lanes}}<div>{{range index $suite.Runs $side}}<a class="open small" href="/runs/{{.}}">Open run</a>{{end}}{{template "lane" $lane}}{{if $lane.Ran}}{{template "spend" $lane}}{{end}}</div>{{end}}</summary><div class="case">
 {{- range .Cases}}
 <div class="g"><span class="name">{{.ID}}{{with .Repo}}<div class="small muted">{{template "source" .}}</div>{{end}}</span>{{range .Results}}{{template "result" .}}{{end}}</div>
 {{- end}}</div></details>
@@ -542,6 +544,7 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .n::before{content:"";display:inline-block;width:6px;height:6px;margin:0 9px 2px 1px;border:solid var(--muted);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}details[open]>summary>.n::before{transform:rotate(135deg)}
 .run{border-bottom:1px solid var(--border)}.run[open]{padding-bottom:12px}
+.open{float:right;margin-left:8px}
 .num{font-weight:600;display:inline-block;min-width:46px}
 .in .g{padding:6px 8px}.in summary .n,.in .plain{padding-left:16px}.case .g{padding:5px 8px}.case .name{padding-left:48px;overflow-wrap:anywhere}
 .res{display:inline-block;min-width:108px}.drift{color:var(--fg);font-weight:600}.h .drift{margin-left:108px}.h{color:var(--muted)}.h b{color:var(--fg);font-weight:600}.h b.f{color:var(--bad)}
