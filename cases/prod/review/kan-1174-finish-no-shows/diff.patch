@@ -1,0 +1,98 @@
+Unchanged code the change calls, for reference.
+
+GroupSessionServiceSupport.kt:
+
+    /** What [viewerId] may do with [session]; null when neither owner nor active participant. */
+    fun accessOf(
+        session: GroupSession,
+        viewerId: UUID,
+        grantors: Set<UUID>,
+    ): SessionAccess? =
+        when {
+            session.ownerId == viewerId -> SessionAccess.EDIT
+            session.participantFor(viewerId) == null -> null
+            else -> editOrView(session, viewerId, grantors)
+        }
+
+GroupSessionServiceSupport.kt:
+
+    fun detailOf(
+        session: GroupSession,
+        viewerId: UUID,
+        grantors: Set<UUID> = grantorsOf(viewerId),
+        workouts: Map<UUID, Workout> = workoutsOf(session.activeParticipants),
+    ): GroupSessionDetail {
+        val viewerAccess = requireNotNull(accessOf(session, viewerId, grantors))
+        // ... rest of the body elided
+    }
+
+GroupSessionModels.kt:
+
+    val activeParticipants: List<GroupSessionParticipant>
+        get() = participants.filter { it.leftAt == null }
+
+    fun participantFor(userId: UUID): GroupSessionParticipant? = activeParticipants.firstOrNull { it.userId == userId }
+
+diff --git a/src/app/groupsession/src/main/kotlin/com/gymie/groupsession/core/services/groupsession/impl/GroupSessionCommandServiceImpl.kt b/src/app/groupsession/src/main/kotlin/com/gymie/groupsession/core/services/groupsession/impl/GroupSessionCommandServiceImpl.kt
+index 0fc898b5c..a8d746072 100644
+--- a/src/app/groupsession/src/main/kotlin/com/gymie/groupsession/core/services/groupsession/impl/GroupSessionCommandServiceImpl.kt
++++ b/src/app/groupsession/src/main/kotlin/com/gymie/groupsession/core/services/groupsession/impl/GroupSessionCommandServiceImpl.kt
+@@ -227,37 +227,57 @@ class GroupSessionCommandServiceImpl(
+         id: UUID,
+         clientAt: OffsetDateTime?,
+     ): GroupSessionDetail {
+         val session = support.startableForUpdate(viewerId, id)
+         val refusal = "Cannot finish a session that is not in progress"
+         when (session.lifecycle.status) {
+             GroupSessionStatus.PLANNED -> throw GroupSessionIllegalTransitionException.notStarted(refusal)
+             GroupSessionStatus.FINISHED -> throw GroupSessionIllegalTransitionException.alreadyFinished(refusal, session.lifecycle)
+             GroupSessionStatus.IN_PROGRESS -> Unit
+         }
+         val receivedAt = support.now()
+         val workouts = support.workoutsOf(session.activeParticipants)
++        // R8: whoever logged nothing leaves the session, and their workout goes back to planned on its day.
++        val noShows =
++            session.activeParticipants
++                .filter { p -> ParticipantProgressSpecification.of(workouts.getValue(p.workoutId)).nothingLogged }
++                .mapTo(mutableSetOf()) { it.userId }
++        session.activeParticipants
++            .filter { it.userId in noShows && workouts.getValue(it.workoutId).lifecycle.status == WorkoutStatus.IN_PROGRESS }
++            .forEach { p -> workoutBundleSeam.unstart(p.userId, p.workoutId) }
+         val finishing =
+             session.activeParticipants
+                 .map { p -> p to workouts.getValue(p.workoutId) }
+-                .filter { (_, w) -> w.lifecycle.status == WorkoutStatus.IN_PROGRESS && ParticipantProgressSpecification.of(w).ready }
++                .filter { (p, w) ->
++                    p.userId !in noShows && w.lifecycle.status == WorkoutStatus.IN_PROGRESS && ParticipantProgressSpecification.of(w).ready
++                }
+         // One instant finishes the session and every workout it moves, so it is bounded by the
+         // latest start among them: a participant added after the phone's offline finish, before
+         // that finish replayed, was started at server time and must not finish before it started.
+         val latestStart = (listOfNotNull(session.lifecycle.startedAt) + finishing.mapNotNull { it.second.lifecycle.startedAt }).maxOrNull()
+         val at = ClientTime.chosen(clientAt, receivedAt, session.scheduledDate, notBefore = latestStart)
+         finishing.forEach { (p, _) -> workoutBundleSeam.finishAt(p.userId, p.workoutId, at) }
+         val updated =
+             repository.save(
+                 session.copy(
++                    participants =
++                        session.participants.map {
++                            if (it.leftAt == null &&
++                                it.userId in noShows
++                            ) {
++                                it.copy(leftAt = receivedAt)
++                            } else {
++                                it
++                            }
++                        },
+                     lifecycle =
+                         session.lifecycle.copy(
+                             status = GroupSessionStatus.FINISHED,
+                             finishedAt = at,
+                             finishedBy = viewerId,
+                             finishClientAt = clientAt?.toInstant(),
+                             finishReceivedAt = receivedAt,
+                         ),
+                 ),
+             )
+         return support.detailOf(updated, viewerId)
+     }

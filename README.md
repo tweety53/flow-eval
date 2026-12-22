@@ -124,11 +124,11 @@ Cases live in `cases/generic/` (invented) and `cases/prod/` (taken from real flo
 - **review (5 cases):** `sql-injection-search`, `race-shared-map`, `partial-state-reset`, `auth-idor-bypass`, and `clean-pagination-refactor` (0-defect control case to catch false positives).
 - **visual (4 cases):** `card-exact-match`, `button-bar-exact-match` (match controls), `header-wrong-color-and-spacing`, `chip-missing-border-and-shift` (mismatch cases).
 
-### Prod (5 cases)
+### Prod (6 cases)
 
 - **impl (1 case):** `kan-1088-load-steps-kotlin` — a Kotlin fixture graded by held-out checks and by the agent's own tests, each a plain `main()`. It needs `kotlinc` (`brew install kotlin`) and `java` on the `PATH`.
-- **review (2 cases):** `kan-1264-cardio-kinds-shift`, `kan-1097-stale-locked-read` (one critical defect each).
-- **visual (2 cases):** `kan-1290-ca5-change-days`, `kan-1294-fv14-pick-template` (mismatch cases).
+- **review (2 cases):** `kan-1264-cardio-kinds-shift`, `kan-1174-finish-no-shows` (one critical defect each).
+- **visual (3 cases):** `kan-1290-ca5-change-days`, `kan-1293-cc71-cardio-builder`, `kan-1294-fv14-pick-template` (mismatch cases).
 
 See [docs/cases.md](docs/cases.md) for how to write a case.
 

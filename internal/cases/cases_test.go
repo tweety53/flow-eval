@@ -43,7 +43,7 @@ func TestLoadRepoProdCases(t *testing.T) {
 			t.Errorf("prod case %s names no source repository", c.ID)
 		}
 	}
-	if want := map[string]int{"impl": 1, "review": 2, "visual": 2}; !maps.Equal(byRole, want) {
+	if want := map[string]int{"impl": 1, "review": 2, "visual": 3}; !maps.Equal(byRole, want) {
 		t.Errorf("prod cases by role = %v, want %v", byRole, want)
 	}
 }

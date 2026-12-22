@@ -1,0 +1,8 @@
+{
+  "id": "kan-1174-finish-no-shows",
+  "role": "review",
+  "title": "A non-owner who finishes with nothing logged is dropped, and the finish answers 500",
+  "description": "GroupSessionCommandServiceImpl.kt of gymie commit 6d35b622c (change KAN-1174), with unchanged lines of GroupSessionServiceSupport.kt (accessOf, detailOf) and GroupSessionModels.kt (participantFor) quoted above the diff so the failure is visible; the commit's other files are left out. Fixed in 4745d0600.",
+  "tags": ["kotlin", "authorization", "state", "runtime-error"],
+  "source": {"repo": "gymie", "change": "KAN-1174"}
+}

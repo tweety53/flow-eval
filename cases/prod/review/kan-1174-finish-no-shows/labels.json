@@ -1,0 +1,11 @@
+{
+  "defects": [
+    {
+      "id": "D1",
+      "file": "src/app/groupsession/src/main/kotlin/com/gymie/groupsession/core/services/groupsession/impl/GroupSessionCommandServiceImpl.kt",
+      "line": 282,
+      "severity": "critical",
+      "summary": "finish() marks everyone who logged nothing as left, the caller included, then calls detailOf(updated, viewerId), where requireNotNull(accessOf(...)) fails for a non-owner who has just been dropped: the request answers 500 and the finish is rolled back."
+    }
+  ]
+}

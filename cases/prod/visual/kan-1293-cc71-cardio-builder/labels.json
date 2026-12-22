@@ -1,0 +1,11 @@
+{
+  "verdict": "mismatch",
+  "defects": [
+    {"summary": "The Kind dropdown is nearly square (2dp corners) instead of 14dp like the other fields."},
+    {"summary": "Both cards show a second, squarer outline behind their rounded corners."},
+    {"summary": "The field, step and total labels are letter-spaced and too small."},
+    {"summary": "\"45 min\" and \"about 7.8 km\" do not sit on one baseline."},
+    {"summary": "The page margin and the gap between the cards are 20dp instead of 16dp."},
+    {"summary": "The shoe icon has a grey fill; in the mockup it is outline only."}
+  ]
+}
