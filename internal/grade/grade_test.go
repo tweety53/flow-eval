@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tweety53/flow-eval/internal/cases"
+	"github.com/tweety53/flow-eval/internal/harness"
 )
 
 type fakeJudge struct {
@@ -87,5 +89,30 @@ func TestUnmarshalJSONBlock_KeepsNothingOfAFailedAttempt(t *testing.T) {
 	}
 	if got, err := UnmarshalJSONBlock[report](`Done {ok}: {"defects":[{"line":4}]} bye`); err != nil || len(got.Defects) != 1 || got.Defects[0].Line != 4 {
 		t.Errorf("a report within prose = %+v, %v", got, err)
+	}
+}
+
+type promptHarness struct {
+	harness.Harness
+	prompt string
+}
+
+func (h *promptHarness) Run(_ context.Context, req harness.Request) (harness.Response, error) {
+	h.prompt = req.Prompt
+	return harness.Response{Text: `{"matched":[],"missed":[],"false_positives":[],"summary":"ok"}`}, nil
+}
+
+func TestHarnessJudge_PromptExemptsMissingTestFindings(t *testing.T) {
+	h := &promptHarness{}
+	if _, _, err := (HarnessJudge{Harness: h}).GradeReview(t.Context(), "diff", cases.ReviewLabels{}, "report"); err != nil {
+		t.Fatalf("GradeReview: %v", err)
+	}
+	for _, rule := range []string{
+		"An accurate finding that only reports missing tests counts neither as a match nor as a false positive, unless an expected label is itself about missing tests.",
+		"A finding that reports missing tests when the diff does contain those tests is inaccurate and is a false positive.",
+	} {
+		if !strings.Contains(h.prompt, rule) {
+			t.Errorf("judge prompt lacks %q", rule)
+		}
 	}
 }

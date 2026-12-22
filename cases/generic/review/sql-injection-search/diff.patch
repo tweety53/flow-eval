@@ -2,7 +2,7 @@ diff --git a/internal/users/repo.go b/internal/users/repo.go
 index 1111111..2222222 100644
 --- a/internal/users/repo.go
 +++ b/internal/users/repo.go
-@@ -1,12 +1,35 @@
+@@ -1,9 +1,33 @@
  package users
  
  import (

@@ -2,7 +2,7 @@ diff --git a/internal/health/check.go b/internal/health/check.go
 index 1111111..2222222 100644
 --- a/internal/health/check.go
 +++ b/internal/health/check.go
-@@ -1,6 +1,33 @@
+@@ -1,2 +1,30 @@
  package health
  
 +import (

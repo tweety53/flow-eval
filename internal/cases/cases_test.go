@@ -1,7 +1,9 @@
 package cases
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -116,5 +118,57 @@ func TestLoadAll_RejectsAnIDUsedByBothKinds(t *testing.T) {
 		if len(invalid) != 1 || !strings.Contains(invalid[0].Error(), "already used") {
 			t.Errorf("kind %s: invalid = %v, want one duplicate id", kind, invalid)
 		}
+	}
+}
+
+func TestRepoReviewPatchesParse(t *testing.T) {
+	patches, err := filepath.Glob(filepath.Join("..", "..", "cases", "*", "review", "*", "diff.patch"))
+	if err != nil || len(patches) == 0 {
+		t.Fatalf("no review patches found: %v", err)
+	}
+	for _, patch := range patches {
+		t.Run(filepath.Base(filepath.Dir(patch)), func(t *testing.T) {
+			abs, err := filepath.Abs(patch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), "git", "apply", "--numstat", abs)
+			// Inside a repository git skips paths outside the working directory.
+			cmd.Dir = t.TempDir()
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git apply --numstat: %v: %s", err, out)
+			}
+			// A hunk header that undercounts still parses: git drops the lines past the count.
+			var added, deleted int
+			for line := range strings.Lines(string(out)) {
+				var a, d int
+				if _, err := fmt.Sscan(line, &a, &d); err != nil {
+					t.Fatalf("numstat line %q: %v", line, err)
+				}
+				added, deleted = added+a, deleted+d
+			}
+			body, err := os.ReadFile(patch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantAdded, wantDeleted int
+			inHunk := false
+			for line := range strings.Lines(string(body)) {
+				switch {
+				case strings.HasPrefix(line, "diff "):
+					inHunk = false
+				case strings.HasPrefix(line, "@@"):
+					inHunk = true
+				case inHunk && line[0] == '+':
+					wantAdded++
+				case inHunk && line[0] == '-':
+					wantDeleted++
+				}
+			}
+			if added != wantAdded || deleted != wantDeleted {
+				t.Errorf("git reads +%d -%d, patch holds +%d -%d: wrong hunk header", added, deleted, wantAdded, wantDeleted)
+			}
+		})
 	}
 }

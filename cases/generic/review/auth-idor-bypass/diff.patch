@@ -2,7 +2,7 @@ diff --git a/internal/billing/handler.go b/internal/billing/handler.go
 index 1111111..2222222 100644
 --- a/internal/billing/handler.go
 +++ b/internal/billing/handler.go
-@@ -1,6 +1,34 @@
+@@ -1,2 +1,33 @@
  package billing
  
 +import (

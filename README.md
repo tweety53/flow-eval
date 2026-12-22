@@ -73,6 +73,7 @@ Only review cases use a judge. Its verdict, model, effort and price are kept wit
 
 - **Prices**: a cost is the model's own, on the charts and in every comparison too. The judge's is shown beside it, on the history rows, in an expanded run of a case, on the run page, and in `list` and `show`.
 - **Failed judge calls**: a judge call that fails without reporting its price is "not recorded", never $0; a total with one shows the known part.
+- **Missing tests**: an accurate finding that only reports missing tests counts neither as a match nor as a false positive, unless an expected label is itself about missing tests. One claiming tests are missing when the diff has them is a false positive.
 - **Verdict**: on the run page, each graded review trial lists the defects the review found and missed, its false positives, and the judge's summary. Defects are described from the case's current `labels.json`; one no longer there shows only its id.
 
 In `--json` and the API, `cost_usd` and `total_cost_usd` are the model's cost and `judge_cost_usd` the judge's. `judge_cost_unknown: true` marks a failed judge call without a price; `judge_cost_usd` then holds only the known part.

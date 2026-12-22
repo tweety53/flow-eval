@@ -1,10 +1,10 @@
 diff --git a/internal/page/paginate.go b/internal/page/paginate.go
-index 1111111..2222222 100644
+index 52aa837..7d4d992 100644
 --- a/internal/page/paginate.go
 +++ b/internal/page/paginate.go
-@@ -1,6 +1,27 @@
+@@ -1 +1,20 @@
  package page
- 
++
 +const (
 +	DefaultLimit = 20
 +	MaxLimit     = 100
@@ -22,4 +22,37 @@ index 1111111..2222222 100644
 +		limit = MaxLimit
 +	}
 +	return offset, limit
++}
+diff --git a/internal/page/paginate_test.go b/internal/page/paginate_test.go
+new file mode 100644
+index 0000000..24a82a9
+--- /dev/null
++++ b/internal/page/paginate_test.go
+@@ -0,0 +1,27 @@
++package page
++
++import "testing"
++
++func TestClamp(t *testing.T) {
++	tests := []struct {
++		name                  string
++		offset, limit         int
++		wantOffset, wantLimit int
++	}{
++		{name: "negative offset", offset: -1, limit: 10, wantOffset: 0, wantLimit: 10},
++		{name: "zero limit", offset: 5, limit: 0, wantOffset: 5, wantLimit: DefaultLimit},
++		{name: "negative limit", offset: 5, limit: -1, wantOffset: 5, wantLimit: DefaultLimit},
++		{name: "limit above max", offset: 5, limit: MaxLimit + 1, wantOffset: 5, wantLimit: MaxLimit},
++		{name: "limit at max", offset: 5, limit: MaxLimit, wantOffset: 5, wantLimit: MaxLimit},
++		{name: "values in range", offset: 40, limit: 25, wantOffset: 40, wantLimit: 25},
++		{name: "zero offset and smallest limit", offset: 0, limit: 1, wantOffset: 0, wantLimit: 1},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			offset, limit := Clamp(tt.offset, tt.limit)
++			if offset != tt.wantOffset || limit != tt.wantLimit {
++				t.Errorf("Clamp(%d, %d) = (%d, %d), want (%d, %d)", tt.offset, tt.limit, offset, limit, tt.wantOffset, tt.wantLimit)
++			}
++		})
++	}
 +}

@@ -33,6 +33,9 @@ Use `"defects": []` for clean-diff control cases to measure false-positive rate.
 A judge model compares the review with these labels. The run page shows each defect's `id`, `summary`, `file`, `line` and `severity`
 as found or missed, so write `summary` to be read on its own.
 
+An accurate finding that only reports missing tests counts neither as a match nor as a false positive, unless a label is itself about
+missing tests. One claiming tests are missing when the diff has them is a false positive.
+
 ## `visual` case
 
 ```text
