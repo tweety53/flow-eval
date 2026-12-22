@@ -256,6 +256,7 @@ func runTrial(ctx context.Context, cfg Config, tmpl *template.Template, runID st
 	t.InputTokens = resp.InputTokens
 	t.OutputTokens = resp.OutputTokens
 	t.Output = resp.Text
+	t.Trace = resp.Trace
 	if err != nil {
 		t.InfraError = true
 		t.Error = err.Error()

@@ -11,9 +11,8 @@ import (
 )
 
 const (
-	_judgeRole    = "review" // the only role graded by a judge
-	_judgeUnknown = "not recorded"
-	_inclJudge    = " incl. judge"
+	_judgeRole = "review" // the only role graded by a judge
+	_inclJudge = " incl. judge"
 )
 
 // judgeLine is the judge's price as the history shows it: included when the model's price holds it,
@@ -35,7 +34,7 @@ func judgeCost(role string, c store.Cost) string {
 	case role != _judgeRole:
 		return ""
 	case c.CostIncludesJudge:
-		return _judgeUnknown
+		return _notRecorded
 	default:
 		return knownPart(c, money)
 	}
@@ -47,9 +46,9 @@ func knownPart(c store.Cost, format func(float64) string) string {
 	case !c.JudgeCostUnknown:
 		return format(c.JudgeCostUSD)
 	case c.JudgeCostUSD == 0:
-		return _judgeUnknown
+		return _notRecorded
 	default:
-		return format(c.JudgeCostUSD) + ", some " + _judgeUnknown
+		return format(c.JudgeCostUSD) + ", some " + _notRecorded
 	}
 }
 
@@ -64,7 +63,7 @@ func inclJudge(includes bool) string {
 // judgeName is the model and effort of the judge that graded r.
 func judgeName(r store.Run) string {
 	if r.JudgeModel == "" {
-		return "model " + _judgeUnknown
+		return "model " + _notRecorded
 	}
 	return modelLabel(r.JudgeModel, r.JudgeEffort)
 }
@@ -80,9 +79,10 @@ func money(v float64) string { return fmt.Sprintf("$%.4f", v) }
 // runPage is the run detail page's data.
 type runPage struct {
 	store.RunDetail
-	Trials       []trialView // shadows the stored ones
-	Judged       bool
-	RoleBaseline string
+	Trials        []trialView // shadows the stored ones
+	Judged        bool
+	RoleBaseline  string
+	ReportedModel string
 }
 
 type trialView struct {
@@ -98,7 +98,10 @@ type verdictView struct {
 
 // newRunPage prepares d for display. Defects are named from the case's current labels.
 func newRunPage(d store.RunDetail, baseline, casesRoot string) runPage {
-	page := runPage{RunDetail: d, Judged: d.Summary.Role == _judgeRole, RoleBaseline: baseline}
+	page := runPage{
+		RunDetail: d, Judged: d.Summary.Role == _judgeRole, RoleBaseline: baseline,
+		ReportedModel: reportedModel(d.Summary.Harness, d.Trials),
+	}
 	labels := map[caseKey]cases.ReviewDefect{} // by case and defect id
 	if page.Judged {
 		labels = loadDefects(casesRoot, d.Summary.CaseKind)

@@ -12,6 +12,7 @@ import (
 	"github.com/tweety53/flow-eval/internal/cases"
 	"github.com/tweety53/flow-eval/internal/prompts"
 	"github.com/tweety53/flow-eval/internal/store"
+	"github.com/tweety53/flow-eval/internal/trace"
 )
 
 const (
@@ -57,6 +58,7 @@ type cell struct {
 	cost       float64    // all trials
 	judge      store.Cost // what the judge of those trials cost
 	trials     int
+	totals     trace.Totals // all trials
 	why        string
 	status     cellStatus
 	prev       *cell // previous scored result; nil when there is none
@@ -188,10 +190,12 @@ func newLaunch(s store.Launch, suiteHasCases map[string]bool) *launch {
 func newCell(r store.Run, trials []store.Trial) *cell {
 	c := &cell{runID: r.ID, when: r.StartedAt, trials: len(trials)}
 	var scored, passed int
+	totals := make([]trace.Totals, 0, len(trials))
 	var worst *store.Trial // explains the result better than the trial that ran first
 	for i, t := range trials {
 		c.cost += t.CostUSD
 		c.judge.Add(t.Cost)
+		totals = append(totals, t.Totals)
 		if t.InfraError {
 			continue
 		}
@@ -205,6 +209,7 @@ func newCell(r store.Run, trials []store.Trial) *cell {
 			worst = &trials[i]
 		}
 	}
+	c.totals = trace.Sum(totals)
 	if scored == 0 {
 		c.sec = float64(trials[0].WallMS) / 1000
 		c.why = trials[0].Error

@@ -1,13 +1,15 @@
-// Package harness invokes an agent CLI (claude or agy) and extracts text, tokens, and cost.
+// Package harness invokes an agent CLI (claude or agy) and extracts text, tokens, cost, and what the agent did.
 package harness
 
 import (
 	"bytes"
 	"context"
-	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/tweety53/flow-eval/internal/trace"
 )
 
 // Request describes one headless agent invocation.
@@ -25,11 +27,13 @@ type Response struct {
 	CostUSD      float64
 	InputTokens  int64
 	OutputTokens int64
+	Trace        trace.Trace
 }
 
 // Harness executes a prompt against an agent CLI.
 type Harness interface {
 	Name() string
+	// Run returns what is known of the response along with an error, too.
 	Run(ctx context.Context, req Request) (Response, error)
 }
 
@@ -45,13 +49,13 @@ func New(name string) (Harness, error) {
 	}
 }
 
-// Claude runs the `claude` CLI in print JSON mode.
+// Claude runs the `claude` CLI in print mode, as a stream of JSON events.
 type Claude struct{}
 
 func (Claude) Name() string { return "claude" }
 
 func (Claude) Run(ctx context.Context, req Request) (Response, error) {
-	args := []string{"-p", "--output-format", "json"}
+	args := []string{"-p", "--output-format", "stream-json", "--verbose"}
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
@@ -68,43 +72,13 @@ func (Claude) Run(ctx context.Context, req Request) (Response, error) {
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return Response{}, fmt.Errorf("claude: %w: %s", err, cliErrDetail(stderr.String(), stdout.String()))
-	}
-	return parseClaudeJSON(req.Model, stdout.Bytes())
+	runErr := cmd.Run()
+	return finish("claude", runErr, stderr.String(), stdout.Bytes(), func() (Response, error) {
+		return parseClaude(req.Model, stdout.Bytes())
+	})
 }
 
-func parseClaudeJSON(model string, data []byte) (Response, error) {
-	var msg struct {
-		Result       string  `json:"result"`
-		IsError      bool    `json:"is_error"`
-		TotalCostUSD float64 `json:"total_cost_usd"`
-		Usage        struct {
-			InputTokens              int64 `json:"input_tokens"`
-			OutputTokens             int64 `json:"output_tokens"`
-			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(data, &msg); err != nil {
-		return Response{}, fmt.Errorf("parse claude output: %w", err)
-	}
-	if msg.IsError {
-		return Response{}, fmt.Errorf("claude returned error: %s", strings.TrimSpace(msg.Result))
-	}
-	cost := msg.TotalCostUSD
-	if cost == 0 {
-		cost = EstimateCost(model, msg.Usage.InputTokens+msg.Usage.CacheCreationInputTokens, msg.Usage.CacheReadInputTokens, msg.Usage.OutputTokens)
-	}
-	return Response{
-		Text:         msg.Result,
-		CostUSD:      cost,
-		InputTokens:  msg.Usage.InputTokens + msg.Usage.CacheReadInputTokens + msg.Usage.CacheCreationInputTokens,
-		OutputTokens: msg.Usage.OutputTokens,
-	}, nil
-}
-
-// Agy runs the `agy` CLI in print JSON mode.
+// Agy runs the `agy` CLI in print mode, as a stream of JSON events.
 type Agy struct{}
 
 func (Agy) Name() string { return "agy" }
@@ -113,7 +87,7 @@ func (Agy) Run(ctx context.Context, req Request) (Response, error) {
 	if len(req.Prompt) > 100<<10 {
 		return Response{}, fmt.Errorf("agy: prompt length %d exceeds CLI arg limit", len(req.Prompt))
 	}
-	args := []string{"--output-format", "json", "--disable-slash-commands"}
+	args := []string{"--output-format", "stream-json", "--disable-slash-commands"}
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
@@ -130,55 +104,35 @@ func (Agy) Run(ctx context.Context, req Request) (Response, error) {
 	cmd.Dir = req.WorkDir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return Response{}, fmt.Errorf("agy: %w: %s", err, cliErrDetail(stderr.String(), stdout.String()))
-	}
-	return parseAgyJSON(req.Model, stdout.Bytes())
+	runErr := cmd.Run()
+	return finish("agy", runErr, stderr.String(), stdout.Bytes(), func() (Response, error) {
+		return parseAgy(req.Model, stdout.Bytes())
+	})
 }
 
-func cliErrDetail(stderr, stdout string) string {
+// finish reads what the CLI printed, which is worth keeping even when it failed with runErr.
+func finish(name string, runErr error, stderr string, stdout []byte, parse func() (Response, error)) (Response, error) {
+	resp, err := parse()
+	if runErr == nil {
+		if errors.Is(err, errNoResult) {
+			return resp, fmt.Errorf("%s: %w: %s", name, err, cliErrDetail(stderr, stdout))
+		}
+		return resp, err
+	}
+	if detail := strings.TrimSpace(stderr); detail != "" || err == nil || errors.Is(err, errNoResult) {
+		return resp, fmt.Errorf("%s: %w: %s", name, runErr, cliErrDetail(stderr, stdout))
+	}
+	return resp, fmt.Errorf("%s: %w: %w", name, runErr, err)
+}
+
+// cliErrDetail is stderr or, when that is empty, the end of stdout.
+func cliErrDetail(stderr string, stdout []byte) string {
 	if s := strings.TrimSpace(stderr); s != "" {
 		return s
 	}
-	s := strings.TrimSpace(stdout)
+	s := bytes.TrimSpace(stdout)
 	if len(s) > 300 {
-		return s[:300] + "…"
+		return "…" + strings.ToValidUTF8(string(s[len(s)-300:]), "")
 	}
-	return s
-}
-
-func parseAgyJSON(model string, data []byte) (Response, error) {
-	var msg struct {
-		Status   string  `json:"status"`
-		Response string  `json:"response"`
-		Error    string  `json:"error"`
-		CostUSD  float64 `json:"cost_usd"`
-		Usage    struct {
-			InputTokens     int64 `json:"input_tokens"`
-			OutputTokens    int64 `json:"output_tokens"`
-			ThinkingTokens  int64 `json:"thinking_tokens"`
-			CacheReadTokens int64 `json:"cache_read_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(data, &msg); err != nil {
-		return Response{}, fmt.Errorf("parse agy output: %w", err)
-	}
-	if msg.Status != "" && !strings.EqualFold(msg.Status, "SUCCESS") {
-		detail := strings.TrimSpace(msg.Error)
-		if detail == "" {
-			detail = strings.TrimSpace(msg.Response)
-		}
-		return Response{}, fmt.Errorf("agy status %s: %s", msg.Status, detail)
-	}
-	outTok := msg.Usage.OutputTokens + msg.Usage.ThinkingTokens
-	cost := msg.CostUSD
-	if cost == 0 {
-		cost = EstimateCost(model, msg.Usage.InputTokens, msg.Usage.CacheReadTokens, outTok)
-	}
-	return Response{
-		Text:         msg.Response,
-		CostUSD:      cost,
-		InputTokens:  msg.Usage.InputTokens + msg.Usage.CacheReadTokens,
-		OutputTokens: outTok,
-	}, nil
+	return string(s)
 }

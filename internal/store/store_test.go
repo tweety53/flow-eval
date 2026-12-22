@@ -6,11 +6,14 @@ import (
 	"errors"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tweety53/flow-eval/internal/trace"
 )
 
 func TestStoreLifecycleAndDiff(t *testing.T) {
@@ -563,6 +566,104 @@ func TestDiffRuns_SumsTheJudgeOverEverySharedCase(t *testing.T) {
 		}
 		if d.CostDeltaUSD != tc.want || !d.CostIncludesJudge {
 			t.Errorf("%s to %s: delta = %v, with judge %v, want %v with it", tc.base, tc.cand, d.CostDeltaUSD, d.CostIncludesJudge, tc.want)
+		}
+	}
+}
+
+func TestRecordTrial_KeepsTheTrace(t *testing.T) {
+	st := openTemp(t)
+	seedRuns(t, st, []Run{{ID: "r", Role: "impl"}}, "seed")
+	full := trace.Trace{
+		Totals:        trace.Totals{Turns: new(int64(3)), ToolCalls: new(int64(2)), CachedTokens: new(int64(0)), ThinkingTokens: new(int64(7)), ModelMS: new(int64(900)), ToolMS: new(int64(41))},
+		ReportedModel: "claude-sonnet-5-6",
+		Calls:         []trace.Call{{Name: "Read", Input: `{"a":1}`, Output: "text", MS: new(int64(41))}, {Name: "Bash", Input: "{}"}},
+	}
+	none := trace.Trace{Totals: trace.Totals{Turns: new(int64(1)), ToolCalls: new(int64(0))}}
+	for _, want := range []trace.Trace{full, none, {}, full} { // each replaces the one before
+		if err := st.RecordTrial(t.Context(), Trial{RunID: "r", CaseID: "seed", TrialNum: 1, Trace: want}); err != nil {
+			t.Fatal(err)
+		}
+		d, err := st.GetRun(t.Context(), "r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := d.Trials[0].Trace; !reflect.DeepEqual(got, want) {
+			t.Errorf("trace = %+v, want %+v", got, want)
+		}
+		if !reflect.DeepEqual(d.Totals, want.Totals) || !reflect.DeepEqual(d.Cases[0].Totals, want.Totals) {
+			t.Errorf("run totals = %+v, case totals = %+v, want %+v", d.Totals, d.Cases[0].Totals, want.Totals)
+		}
+		h, err := st.History(t.Context(), "generic", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := h[0].Runs[0].Trials[0]; !reflect.DeepEqual(got.Totals, want.Totals) || got.ReportedModel != want.ReportedModel || got.Calls != nil {
+			t.Errorf("history trial = %+v, want its totals without its calls", got.Trace)
+		}
+	}
+	if err := st.DeleteRun(t.Context(), "r"); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM tool_calls`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d tool calls left of a deleted run, %v", left, err)
+	}
+}
+
+func TestOpen_LeavesTheTracesOfAVersion2DatabaseUnrecorded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "eval.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRuns(t, st, []Run{{ID: "r", Role: "impl"}}, "c")
+	if _, err := st.db.Exec(`
+		DROP TABLE tool_calls;
+		ALTER TABLE trials DROP COLUMN turns; ALTER TABLE trials DROP COLUMN cached_tokens; ALTER TABLE trials DROP COLUMN thinking_tokens;
+		ALTER TABLE trials DROP COLUMN model_ms; ALTER TABLE trials DROP COLUMN tool_ms; ALTER TABLE trials DROP COLUMN reported_model;
+		PRAGMA user_version = 2;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	d, err := st.GetRun(t.Context(), "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Trials) != 1 || !reflect.DeepEqual(d.Trials[0].Trace, trace.Trace{}) || d.Totals.Recorded() {
+		t.Errorf("trials = %+v, want one without a trace", d.Trials)
+	}
+}
+
+func TestGetRun_SumsTracesOverTrialsAndCases(t *testing.T) {
+	st := openTemp(t)
+	if err := st.CreateRun(t.Context(), Run{ID: "r", Role: "impl", K: 2}); err != nil {
+		t.Fatal(err)
+	}
+	for i, tr := range []Trial{{CaseID: "a", TrialNum: 1}, {CaseID: "a", TrialNum: 2}, {CaseID: "b", TrialNum: 1}} {
+		tr.RunID, tr.Turns = "r", new(int64(1)<<i)
+		tr.Calls = make([]trace.Call, i)
+		if err := st.RecordTrial(t.Context(), tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := st.GetRun(t.Context(), "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals := func(turns, calls int64) trace.Totals { return trace.Totals{Turns: &turns, ToolCalls: &calls} }
+	for _, tc := range []struct {
+		name      string
+		got, want trace.Totals
+	}{{"run", d.Totals, totals(7, 3)}, {"case a", d.Cases[0].Totals, totals(3, 1)}, {"case b", d.Cases[1].Totals, totals(4, 2)}} {
+		if !reflect.DeepEqual(tc.got, tc.want) {
+			t.Errorf("%s totals = %+v, want %+v", tc.name, tc.got, tc.want)
 		}
 	}
 }

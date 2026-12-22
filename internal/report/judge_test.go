@@ -85,7 +85,7 @@ func TestPages_ShowTheJudge(t *testing.T) {
 	}{
 		{store.Run{ID: "old", Role: "review"}, store.Trial{CaseID: "leak", CostUSD: 0.5, CostIncludesJudge: true, DetailsJSON: verdict, Summary: "half of it"}},
 		{store.Run{ID: "new", Role: "review", JudgeHarness: "claude", JudgeModel: "opus", JudgeEffort: "high"},
-			store.Trial{CaseID: "leak", CostUSD: 0.5, JudgeCostUSD: 0.25, DetailsJSON: verdict, Summary: "half of it"}},
+			store.Trial{CaseID: "leak", CostUSD: 0.5, JudgeCostUSD: 0.25, DetailsJSON: verdict, Summary: "half of it", Trace: fullTrace()}},
 		{store.Run{ID: "gone", Role: "review"}, store.Trial{CaseID: "deleted", JudgeCostUSD: 0.25, DetailsJSON: `{"matched":[],"missed":["D9"],"false_positives":[],"summary":"s"}`, Summary: "s"}},
 		{store.Run{ID: "clean", Role: "review"}, store.Trial{CaseID: "c", JudgeCostUSD: 0.25, DetailsJSON: `{"matched":[],"missed":[],"false_positives":[],"summary":"s"}`, Summary: "s"}},
 		{store.Run{ID: "failed", Role: "review", JudgeModel: "opus", JudgeEffort: "high"},

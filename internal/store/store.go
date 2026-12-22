@@ -16,6 +16,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/tweety53/flow-eval/internal/trace"
 )
 
 const schema = `
@@ -64,7 +66,23 @@ CREATE TABLE IF NOT EXISTS trials (
 	judge_cost_usd      REAL NOT NULL DEFAULT 0,
 	cost_includes_judge INTEGER NOT NULL DEFAULT 0,
 	judge_cost_unknown  INTEGER NOT NULL DEFAULT 0,
+	turns           INTEGER, -- this and the four below are NULL when not recorded
+	cached_tokens   INTEGER,
+	thinking_tokens INTEGER,
+	model_ms        INTEGER,
+	tool_ms         INTEGER,
+	reported_model  TEXT NOT NULL DEFAULT '',
 	UNIQUE(run_id, case_id, trial_num)
+);
+
+CREATE TABLE IF NOT EXISTS tool_calls (
+	trial_id INTEGER NOT NULL REFERENCES trials(id) ON DELETE CASCADE,
+	seq      INTEGER NOT NULL,
+	name     TEXT NOT NULL,
+	input    TEXT NOT NULL,
+	output   TEXT NOT NULL,
+	ms       INTEGER, -- NULL when the call did not finish
+	PRIMARY KEY (trial_id, seq)
 );
 
 CREATE TABLE IF NOT EXISTS baselines (
@@ -90,6 +108,16 @@ const (
 
 // ErrNotFound is returned when a requested run or baseline does not exist.
 var ErrNotFound = errors.New("not found")
+
+// _traceColumns are a trial t's trace.Totals and reported model, in the order traceFields scans them.
+// Calls are counted only where the trial has a trace, so that none made differs from not recorded.
+const _traceColumns = `
+			t.turns, CASE WHEN t.turns IS NOT NULL THEN (SELECT COUNT(*) FROM tool_calls c WHERE c.trial_id = t.id) END,
+			t.cached_tokens, t.thinking_tokens, t.model_ms, t.tool_ms, t.reported_model`
+
+func traceFields(t *trace.Trace) []any {
+	return []any{&t.Turns, &t.ToolCalls, &t.CachedTokens, &t.ThinkingTokens, &t.ModelMS, &t.ToolMS, &t.ReportedModel}
+}
 
 const runSummarySelect = `
 		SELECT
@@ -156,7 +184,7 @@ type Launch struct {
 	Runs []LaunchRun
 }
 
-// LaunchRun is a run with its trials, without the trials' output, patch, details, and log.
+// LaunchRun is a run with its trials, without the trials' output, patch, details, log, and tool calls' contents.
 type LaunchRun struct {
 	Run
 	Trials []Trial
@@ -192,6 +220,7 @@ func ComparableCosts(baseUSD float64, base Cost, candUSD float64, cand Cost) (b,
 // Trial is one recorded execution of a case within a run.
 type Trial struct {
 	Cost
+	trace.Trace
 	RunID        string  `json:"run_id"`
 	CaseID       string  `json:"case_id"`
 	TrialNum     int     `json:"trial_num"`
@@ -232,6 +261,7 @@ type RunSummary struct {
 // CaseSummary aggregates one case's trials inside a run.
 type CaseSummary struct {
 	Cost
+	trace.Totals
 	CaseID       string  `json:"case_id"`
 	TrialsTotal  int     `json:"trials_total"`
 	ValidTrials  int     `json:"valid_trials"`
@@ -250,6 +280,7 @@ type CaseSummary struct {
 // RunDetail is a run with its per-case breakdown and raw trials.
 type RunDetail struct {
 	Summary RunSummary    `json:"summary"`
+	Totals  trace.Totals  `json:"totals"`
 	Cases   []CaseSummary `json:"cases"`
 	Trials  []Trial       `json:"trials"`
 }
@@ -307,7 +338,7 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("create db dir: %w", err)
 		}
 	}
-	// The only transaction is the migration's, which must hold the write lock before it reads.
+	// A transaction takes the write lock at once: the migration must hold it before it reads.
 	db, err := sql.Open("sqlite", path+"?_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
@@ -335,7 +366,7 @@ func Open(path string) (*Store, error) {
 }
 
 // _schemaVersion is the user_version of a database migrate has nothing to do for.
-const _schemaVersion = 2
+const _schemaVersion = 3
 
 // migrate brings a database written by an earlier version to the current schema, in one transaction.
 // PRAGMA user_version tells whether that is done, so an up-to-date database is only read.
@@ -392,6 +423,17 @@ func migrate(db *sql.DB) error {
 			UPDATE trials SET cost_includes_judge = 1
 			WHERE run_id IN (SELECT id FROM runs WHERE role = 'review')
 				AND (infra_error = 0 OR error LIKE 'grade: %');`); err != nil {
+			return err
+		}
+	}
+	if !trials["turns"] {
+		if _, err := tx.Exec(`
+			ALTER TABLE trials ADD COLUMN turns INTEGER;
+			ALTER TABLE trials ADD COLUMN cached_tokens INTEGER;
+			ALTER TABLE trials ADD COLUMN thinking_tokens INTEGER;
+			ALTER TABLE trials ADD COLUMN model_ms INTEGER;
+			ALTER TABLE trials ADD COLUMN tool_ms INTEGER;
+			ALTER TABLE trials ADD COLUMN reported_model TEXT NOT NULL DEFAULT '';`); err != nil {
 			return err
 		}
 	}
@@ -529,14 +571,28 @@ func (s *Store) FinishRun(ctx context.Context, id string, finishedAt time.Time, 
 	return nil
 }
 
-// RecordTrial inserts or replaces a trial row.
+// RecordTrial inserts or replaces a trial and its tool calls.
 func (s *Store) RecordTrial(ctx context.Context, t Trial) error {
-	_, err := s.db.ExecContext(ctx, `
+	if err := s.recordTrial(ctx, t); err != nil {
+		return fmt.Errorf("record trial %s/%s#%d: %w", t.RunID, t.CaseID, t.TrialNum, err)
+	}
+	return nil
+}
+
+func (s *Store) recordTrial(ctx context.Context, t Trial) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op after Commit
+	var id int64
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO trials (
 			run_id, case_id, trial_num, passed, score, cost_usd, wall_ms,
 			input_tokens, output_tokens, infra_error, error, summary,
-			details_json, output, diff_patch, verify_log, judge_cost_usd, cost_includes_judge, judge_cost_unknown
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			details_json, output, diff_patch, verify_log, judge_cost_usd, cost_includes_judge, judge_cost_unknown,
+			turns, cached_tokens, thinking_tokens, model_ms, tool_ms, reported_model
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(run_id, case_id, trial_num) DO UPDATE SET
 			passed = excluded.passed,
 			score = excluded.score,
@@ -553,15 +609,32 @@ func (s *Store) RecordTrial(ctx context.Context, t Trial) error {
 			verify_log = excluded.verify_log,
 			judge_cost_usd = excluded.judge_cost_usd,
 			cost_includes_judge = excluded.cost_includes_judge,
-			judge_cost_unknown = excluded.judge_cost_unknown`,
+			judge_cost_unknown = excluded.judge_cost_unknown,
+			turns = excluded.turns,
+			cached_tokens = excluded.cached_tokens,
+			thinking_tokens = excluded.thinking_tokens,
+			model_ms = excluded.model_ms,
+			tool_ms = excluded.tool_ms,
+			reported_model = excluded.reported_model
+		RETURNING id`,
 		t.RunID, t.CaseID, t.TrialNum, boolInt(t.Passed), t.Score, t.CostUSD, t.WallMS,
 		t.InputTokens, t.OutputTokens, boolInt(t.InfraError), t.Error, t.Summary,
 		t.DetailsJSON, t.Output, t.DiffPatch, t.VerifyLog, t.JudgeCostUSD, boolInt(t.CostIncludesJudge), boolInt(t.JudgeCostUnknown),
-	)
+		t.Turns, t.CachedTokens, t.ThinkingTokens, t.ModelMS, t.ToolMS, t.ReportedModel,
+	).Scan(&id)
 	if err != nil {
-		return fmt.Errorf("record trial %s/%s#%d: %w", t.RunID, t.CaseID, t.TrialNum, err)
+		return err
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tool_calls WHERE trial_id = ?`, id); err != nil {
+		return err
+	}
+	for i, c := range t.Calls {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tool_calls (trial_id, seq, name, input, output, ms) VALUES (?, ?, ?, ?, ?, ?)`,
+			id, i+1, c.Name, c.Input, c.Output, c.MS); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // RunFilter selects runs; an empty field does not filter. Limit defaults to 100.
@@ -636,7 +709,7 @@ func (s *Store) History(ctx context.Context, kind string, limit int) ([]Launch, 
 
 	tRows, err := s.db.QueryContext(ctx, `
 		SELECT t.run_id, t.case_id, t.trial_num, t.passed, t.score, t.cost_usd, t.wall_ms, t.infra_error, t.error, t.summary,
-			t.judge_cost_usd, t.cost_includes_judge, t.judge_cost_unknown
+			t.judge_cost_usd, t.cost_includes_judge, t.judge_cost_unknown,`+_traceColumns+`
 		FROM trials t JOIN runs r ON r.id = t.run_id JOIN (`+latest+`) l ON l.launch_id = r.launch_id
 		WHERE r.case_kind = ?1
 		ORDER BY t.run_id, t.case_id, t.trial_num`, kind, limit)
@@ -646,8 +719,8 @@ func (s *Store) History(ctx context.Context, kind string, limit int) ([]Launch, 
 	defer tRows.Close()
 	for tRows.Next() {
 		var t Trial
-		if err := tRows.Scan(&t.RunID, &t.CaseID, &t.TrialNum, &t.Passed, &t.Score, &t.CostUSD, &t.WallMS,
-			&t.InfraError, &t.Error, &t.Summary, &t.JudgeCostUSD, &t.CostIncludesJudge, &t.JudgeCostUnknown); err != nil {
+		if err := tRows.Scan(append([]any{&t.RunID, &t.CaseID, &t.TrialNum, &t.Passed, &t.Score, &t.CostUSD, &t.WallMS,
+			&t.InfraError, &t.Error, &t.Summary, &t.JudgeCostUSD, &t.CostIncludesJudge, &t.JudgeCostUnknown}, traceFields(&t.Trace)...)...); err != nil {
 			return nil, fmt.Errorf("history trials: %w", err)
 		}
 		if i, ok := at[t.RunID]; ok { // a run recorded between the two queries has no place yet
@@ -711,8 +784,8 @@ func (s *Store) GetRun(ctx context.Context, id string) (RunDetail, error) {
 		SELECT
 			run_id, case_id, trial_num, passed, score, cost_usd, wall_ms,
 			input_tokens, output_tokens, infra_error, error, summary,
-			details_json, output, diff_patch, verify_log, judge_cost_usd, cost_includes_judge, judge_cost_unknown
-		FROM trials
+			details_json, output, diff_patch, verify_log, judge_cost_usd, cost_includes_judge, judge_cost_unknown,`+_traceColumns+`
+		FROM trials t
 		WHERE run_id = ?
 		ORDER BY case_id ASC, trial_num ASC`, id)
 	if err != nil {
@@ -724,11 +797,11 @@ func (s *Store) GetRun(ctx context.Context, id string) (RunDetail, error) {
 	for tRows.Next() {
 		var t Trial
 		var passed, infra int
-		if err := tRows.Scan(
+		if err := tRows.Scan(append([]any{
 			&t.RunID, &t.CaseID, &t.TrialNum, &passed, &t.Score, &t.CostUSD, &t.WallMS,
 			&t.InputTokens, &t.OutputTokens, &infra, &t.Error, &t.Summary,
 			&t.DetailsJSON, &t.Output, &t.DiffPatch, &t.VerifyLog, &t.JudgeCostUSD, &t.CostIncludesJudge, &t.JudgeCostUnknown,
-		); err != nil {
+		}, traceFields(&t.Trace)...)...); err != nil {
 			return RunDetail{}, err
 		}
 		t.Passed = passed != 0
@@ -739,11 +812,55 @@ func (s *Store) GetRun(ctx context.Context, id string) (RunDetail, error) {
 		return RunDetail{}, err
 	}
 
+	if err := s.loadCalls(ctx, id, trials); err != nil {
+		return RunDetail{}, fmt.Errorf("get tool calls %s: %w", id, err)
+	}
+
 	return RunDetail{
 		Summary: sum,
+		Totals:  sumTotals(trials),
 		Cases:   aggregateCases(trials),
 		Trials:  trials,
 	}, nil
+}
+
+// loadCalls fills in the tool calls of a run's trials.
+func (s *Store) loadCalls(ctx context.Context, runID string, trials []Trial) error {
+	type key struct {
+		caseID string
+		num    int
+	}
+	at := make(map[key]*Trial, len(trials))
+	for i, t := range trials {
+		at[key{t.CaseID, t.TrialNum}] = &trials[i]
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.case_id, t.trial_num, c.name, c.input, c.output, c.ms
+		FROM tool_calls c JOIN trials t ON t.id = c.trial_id
+		WHERE t.run_id = ? ORDER BY c.trial_id, c.seq`, runID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k key
+		var c trace.Call
+		if err := rows.Scan(&k.caseID, &k.num, &c.Name, &c.Input, &c.Output, &c.MS); err != nil {
+			return err
+		}
+		if t := at[k]; t != nil { // a trial recorded since the trials were read has no place yet
+			t.Calls = append(t.Calls, c)
+		}
+	}
+	return rows.Err()
+}
+
+func sumTotals(trials []Trial) trace.Totals {
+	all := make([]trace.Totals, len(trials))
+	for i, t := range trials {
+		all[i] = t.Totals
+	}
+	return trace.Sum(all)
 }
 
 // DeleteRun removes a run and cascades to its trials and baseline pointer.
@@ -960,7 +1077,7 @@ func aggregateCases(trials []Trial) []CaseSummary {
 	grouped := groupTrials(trials)
 	out := make([]CaseSummary, 0, len(grouped))
 	for caseID, ts := range grouped {
-		cs := CaseSummary{CaseID: caseID, TrialsTotal: len(ts)}
+		cs := CaseSummary{CaseID: caseID, TrialsTotal: len(ts), Totals: sumTotals(ts)}
 		var scoreSum float64
 		var wallSum int64
 		for _, t := range ts {

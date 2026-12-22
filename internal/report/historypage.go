@@ -11,6 +11,7 @@ import (
 
 	"github.com/tweety53/flow-eval/internal/cases"
 	"github.com/tweety53/flow-eval/internal/store"
+	"github.com/tweety53/flow-eval/internal/trace"
 )
 
 // historyPage is the Generic or Prod page's data.
@@ -85,6 +86,7 @@ type laneView struct {
 	Price                   string
 	Judge                   string // the judge's price, or a note that Price holds it
 	Drift                   string
+	Activity                []string // what the agent did, in all trials
 }
 
 type resultView struct {
@@ -340,6 +342,7 @@ func (l *launch) lane(suite string, side int) laneView {
 	first, same := 0, 0
 	var sec, cost float64
 	var judge store.Cost
+	var totals []trace.Totals
 	for _, key := range l.keys(suite) {
 		c := l.cells[side][key]
 		if c == nil {
@@ -348,6 +351,7 @@ func (l *launch) lane(suite string, side int) laneView {
 		cells = append(cells, c)
 		cost += c.cost
 		judge.Add(c.judge)
+		totals = append(totals, c.totals)
 		if c.scored {
 			v.Scored++
 			sec += c.sec
@@ -385,8 +389,9 @@ func (l *launch) lane(suite string, side int) laneView {
 		v.Seconds = seconds(sec / float64(v.Scored))
 	}
 	v.Price = price(cost)
-	v.Judge = judgeLine(judge, "incl. judge, price "+_judgeUnknown)
+	v.Judge = judgeLine(judge, "incl. judge, price "+_notRecorded)
 	v.Drift = drift(cells)
+	v.Activity = activity(trace.Sum(totals))
 	return v
 }
 
@@ -467,7 +472,7 @@ var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
 {{- if .Unscored}} {{if or .Worse .Better}}&nbsp;{{end}}<span class="warn">{{.Unscored}} not scored</span>{{end}}{{end}}</div>
 {{- else}}<div class="muted">–</div>{{end}}{{end}}
 
-{{- define "spend"}}{{if .Ran}}<div class="small muted">{{if .Seconds}}avg {{.Seconds}} · {{end}}{{.Price}} total{{with .Judge}}<div>{{.}}</div>{{end}}{{if .Drift}}<div class="drift">{{.Drift}}</div>{{end}}</div>
+{{- define "spend"}}{{if .Ran}}<div class="small muted">{{if .Seconds}}avg {{.Seconds}} · {{end}}{{.Price}} total{{with .Judge}}<div>{{.}}</div>{{end}}{{if .Drift}}<div class="drift">{{.Drift}}</div>{{end}}{{range .Activity}}<div>{{.}}</div>{{end}}</div>
 {{- else}}<div class="muted">–</div>{{end}}{{end}}
 
 {{- define "change"}}{{.Was}} → <b{{if not .Pass}} class="f"{{end}}>{{.Score}}</b>{{end}}

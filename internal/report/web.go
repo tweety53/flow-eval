@@ -13,6 +13,7 @@ import (
 
 	"github.com/tweety53/flow-eval/internal/cases"
 	"github.com/tweety53/flow-eval/internal/store"
+	"github.com/tweety53/flow-eval/internal/trace"
 )
 
 // NewHandler returns an HTTP handler serving the Generic and Prod history pages, run detail pages,
@@ -215,7 +216,15 @@ var funcMap = template.FuncMap{
 	},
 	"upper":     strings.ToUpper,
 	"pct":       func(v float64) string { return fmt.Sprintf("%.0f%%", v*100) },
-	"sec":       func(ms int64) string { return fmt.Sprintf("%.1fs", float64(ms)/1000) },
+	"sec":       wallSeconds,
+	"times":     timeLine,
+	"count":     func(n *int64) string { return known(n, func(v int64) string { return fmt.Sprint(v) }) },
+	"counted":   counted,
+	"tokens":    tokensLine,
+	"activity":  func(t trace.Totals) string { return strings.Join(activity(t), " · ") },
+	"callTime":  callSeconds,
+	"inc":       func(n int) int { return n + 1 },
+	"truncate":  truncate,
 	"money":     money,
 	"inclJudge": inclJudge,
 	"judgeCost": judgeCost,
@@ -332,6 +341,9 @@ a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 details { margin: 10px 0; border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; }
 summary { cursor: pointer; font-weight: 600; }
+.calls details { border: 0; border-top: 1px solid var(--border); border-radius: 0; margin: 0; padding: 7px 0; }
+.calls details:first-of-type { margin-top: 8px; }
+.calls details > summary { font-weight: 500; overflow-wrap: anywhere; }
 .verdict { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 4px 0 12px; }
 .verdict dt { color: var(--muted); }
 .verdict dd { margin: 0; overflow-wrap: anywhere; }
@@ -345,6 +357,7 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
   <div>
     <h1>{{.Summary.Model}} <span class="muted small">({{.Summary.Effort}})</span> {{if .Summary.FlowRole}}<span class="badge flow">flow: {{.Summary.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} {{if .Summary.IsBaseline}}<span class="badge base">★ baseline</span>{{end}}</h1>
     <div class="muted small">{{.Summary.CaseKind}} {{.Summary.Role}} · {{.Summary.Harness}} · {{.Summary.StartedAt.Format "Jan 02 15:04"}} · <code>{{.Summary.ID}}</code></div>
+    <div class="muted small">{{.ReportedModel}}</div>
   </div>
   <nav>
     <a href="{{home .Summary.CaseKind}}">← All Runs</a>
@@ -360,8 +373,9 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
   <div class="card"><div class="label">Mean Score</div><div class="value">{{printf "%.1f" .Summary.MeanScore}}</div><div class="sub">out of 100</div></div>
   <div class="card"><div class="label">Est. Cost</div><div class="value">{{money .Summary.TotalCostUSD}}</div><div class="sub">approx PAYG{{if .Judged}}, {{if .Summary.CostIncludesJudge}}incl. judge{{else}}model only{{end}}{{end}}</div></div>
   {{if .Judged}}<div class="card"><div class="label">Judge Cost</div><div class="value">{{judgeCost .Summary.Role .Summary.Cost}}</div><div class="sub">{{judgeName .Summary.Run}}{{with .Summary.JudgeHarness}} · {{.}}{{end}}</div></div>{{end}}
-  <div class="card"><div class="label">Tokens</div><div class="value">{{tok .Summary.TotalTokens}}</div><div class="sub">{{tok .Summary.TotalInputTokens}} in · {{tok .Summary.TotalOutputTokens}} out</div></div>
-  <div class="card"><div class="label">Avg Wall</div><div class="value">{{sec .Summary.AvgWallMS}}</div><div class="sub">k={{.Summary.K}}</div></div>
+  <div class="card"><div class="label">Tokens</div><div class="value">{{tok .Summary.TotalTokens}}</div><div class="sub">{{tok .Summary.TotalInputTokens}} in · {{tok .Summary.TotalOutputTokens}} out</div><div class="sub">{{tokens .Totals}}</div></div>
+  <div class="card"><div class="label">Turns</div><div class="value">{{count .Totals.Turns}}</div><div class="sub">{{counted .Totals.ToolCalls "tool call"}}{{if .Totals.Incomplete}}, some trials not fully recorded{{end}}</div></div>
+  <div class="card"><div class="label">Avg Wall</div><div class="value">{{sec .Summary.AvgWallMS}}</div><div class="sub">k={{.Summary.K}}</div><div class="sub">all trials: {{times .Totals}}</div></div>
 </div>
 <details>
   <summary>Prompt Snapshot — {{or .Summary.PromptName "default"}} {{if .Summary.PromptHash}}<span class="muted small">({{shortHash .Summary.PromptHash}})</span>{{end}}</summary>
@@ -369,7 +383,7 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
 </details>
 <h2>Cases</h2>
 <table>
-  <thead><tr><th>Case</th><th>Pass</th><th>Score</th><th>Est. Cost</th>{{if .Judged}}<th>Judge Cost</th>{{end}}<th>Tokens</th><th>Avg Wall</th><th>Summary</th></tr></thead>
+  <thead><tr><th>Case</th><th>Pass</th><th>Score</th><th>Est. Cost</th>{{if .Judged}}<th>Judge Cost</th>{{end}}<th>Tokens</th><th>Turns</th><th>Tool Calls</th><th>Avg Wall</th><th>Summary</th></tr></thead>
   <tbody>
   {{range .Cases}}
   <tr>
@@ -379,6 +393,8 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
     <td>{{money .TotalCostUSD}}{{inclJudge .CostIncludesJudge}}</td>
     {{if $.Judged}}<td>{{judgeCost $.Summary.Role .Cost}}</td>{{end}}
     <td>{{tok .TotalTokens}} <span class="muted small">({{tok .InputTokens}}/{{tok .OutputTokens}})</span></td>
+    <td>{{count .Turns}}</td>
+    <td>{{count .ToolCalls}}</td>
     <td>{{sec .AvgWallMS}}</td>
     <td class="muted">{{.Summary}}</td>
   </tr>
@@ -397,6 +413,13 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
     <dt>Summary</dt><dd>{{$trial.Summary}}</dd>
   </dl>{{else}}{{if .Summary}}<p>{{.Summary}}</p>{{end}}{{end}}
   {{if .Error}}<pre>{{.Error}}</pre>{{end}}
+  <p class="muted small">{{activity .Totals}}</p>
+  {{with .Calls}}<details class="calls"><summary>Tool calls ({{len .}})</summary>
+  {{range $i, $call := .}}<details><summary>{{inc $i}}. {{.Name}} <span class="muted small">{{callTime .MS}} · {{truncate .Input 100}}</span></summary>
+    <h4>Input</h4><pre>{{.Input}}</pre>
+    <h4>Output</h4>{{if .Output}}<pre>{{.Output}}</pre>{{else}}<p class="muted small">none</p>{{end}}
+  </details>
+  {{end}}</details>{{end}}
   {{if .Output}}<h4>Output</h4><pre>{{.Output}}</pre>{{end}}
   {{if .DiffPatch}}<h4>Patch</h4><pre>{{.DiffPatch}}</pre>{{end}}
   {{if .VerifyLog}}<h4>Verify Log</h4><pre>{{.VerifyLog}}</pre>{{end}}

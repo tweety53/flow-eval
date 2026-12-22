@@ -75,9 +75,10 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 		}
 		fmt.Fprintf(w, "Judge:    %s  |  cost %s\n", name, judgeCost(s.Role, s.Cost))
 	}
-	fmt.Fprintf(w, "Summary:  pass %d/%d (%.0f%%)  |  score %.1f  |  cost %s  |  avg wall %.1fs  |  tokens %s (%s in / %s out)\n\n",
+	fmt.Fprintf(w, "Summary:  pass %d/%d (%.0f%%)  |  score %.1f  |  cost %s  |  avg wall %.1fs  |  tokens %s (%s in / %s out)\n",
 		s.Passes, s.ValidTrials, s.PassRate*100, s.MeanScore, money(s.TotalCostUSD)+inclJudge(s.CostIncludesJudge), float64(s.AvgWallMS)/1000,
 		formatTokens(s.TotalTokens), formatTokens(s.TotalInputTokens), formatTokens(s.TotalOutputTokens))
+	fmt.Fprintf(w, "Activity: %s  |  %s\n\n", strings.Join(activity(d.Totals), "  |  "), reportedModel(s.Harness, d.Trials))
 
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "STATUS\tCASE\tPASS\tSCORE\tCOST\tJUDGE COST\tTOKENS\tAVG WALL\tNOTE")

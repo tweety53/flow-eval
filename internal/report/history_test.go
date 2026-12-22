@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -437,8 +438,9 @@ func TestRow_ShowsWhatChanged(t *testing.T) {
 	)
 	first, worse, sided, calm := page.Rows[3], page.Rows[2], page.Rows[1], page.Rows[0]
 
-	want := laneView{Ran: true, Passed: 1, Scored: 2, Worse: 2, Seconds: "20 s", Price: "$2.00", Drift: "100% slower"}
-	if got := worse.Suites[0].Lanes[noFlow]; got != want {
+	want := laneView{Ran: true, Passed: 1, Scored: 2, Worse: 2, Seconds: "20 s", Price: "$2.00", Drift: "100% slower",
+		Activity: []string{"turns and tool calls not recorded"}}
+	if got := worse.Suites[0].Lanes[noFlow]; !reflect.DeepEqual(got, want) {
 		t.Errorf("lane = %+v, want %+v", got, want)
 	}
 	if b := worse.Suites[0].Cases[1].Results[noFlow]; b.Status != "worse" || !b.Pass || !b.Explainable || b.Why != "why b" {
@@ -468,8 +470,8 @@ func TestSuiteSummary_ShowsEachSideInItsColumn(t *testing.T) {
 	columns := regexp.MustCompile(`<[^>]*>|\s+`).ReplaceAllString(strings.ReplaceAll(summary, `<a class="open small" href="/runs/`, "|"), " ")
 	got := strings.Split(columns, "|")[1:] // drop what precedes the first link
 	for i, want := range []string{
-		`base">Open run 0/1 first run avg 3 s · $0.50 total`,
-		`flow">Open run 1/1 first run avg 10 s · $1.00 total`,
+		`base">Open run 0/1 first run avg 3 s · $0.50 total turns and tool calls not recorded`,
+		`flow">Open run 1/1 first run avg 10 s · $1.00 total turns and tool calls not recorded`,
 	} {
 		if len(got) != sides {
 			t.Fatalf("suite summary has %d linked columns, want %d: %q", len(got), sides, got)

@@ -16,6 +16,7 @@ import (
 	"github.com/tweety53/flow-eval/internal/grade"
 	"github.com/tweety53/flow-eval/internal/harness"
 	"github.com/tweety53/flow-eval/internal/store"
+	"github.com/tweety53/flow-eval/internal/trace"
 )
 
 type fakeHarness struct {
@@ -337,6 +338,39 @@ func TestExecute_DoesNotCallAFailedJudgeFree(t *testing.T) {
 	}
 	if got := d.Trials[0]; !got.JudgeCostUnknown || got.CostIncludesJudge || got.CostUSD != 0.01 || !got.InfraError {
 		t.Errorf("trial = %+v, want an unscored one with an unknown judge's price", got)
+	}
+}
+
+// cutHarness fails after one turn, as a CLI killed by the time limit does.
+type cutHarness struct{}
+
+func (cutHarness) Name() string { return "cut" }
+func (cutHarness) Run(context.Context, harness.Request) (harness.Response, error) {
+	return harness.Response{Trace: trace.Trace{
+		Totals: trace.Totals{Turns: new(int64(1)), ToolCalls: new(int64(1))}, ReportedModel: "exact", Calls: []trace.Call{{Name: "Read"}},
+	}}, errors.New("signal: killed")
+}
+
+func TestExecute_KeepsTheTraceOfAFailedTrial(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := Execute(t.Context(), Config{
+		Role: "visual", Harness: cutHarness{}, Model: "alias", Effort: "low", PromptText: "p", Store: st,
+		Cases: []cases.Case{visualCase(t, "c1")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.GetRun(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := d.Trials[0]
+	if !got.InfraError || got.Turns == nil || *got.Turns != 1 || len(got.Calls) != 1 || got.ReportedModel != "exact" || d.Summary.Model != "alias" {
+		t.Errorf("trial = %+v of %s, want an unscored one with its trace", got, d.Summary.Model)
 	}
 }
 
