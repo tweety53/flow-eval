@@ -14,13 +14,19 @@
       "summary": "The \"From\" date field has square corners instead of rounded."
     },
     {
-      "summary": "The field labels (\"From\", \"Days a week\", \"Which days\") and the summary line are set larger than in the mockup: about 14sp instead of 13sp."
+      "summary": "The field labels (\"From\", \"Days a week\", \"Which days\") are set larger than in the mockup: about 14sp instead of 13sp."
     },
     {
-      "summary": "The field labels sit too far above their controls and too close to the control before: \"From\" is about 5dp further from its date field than in the mockup."
+      "summary": "The field labels sit too far above their own controls: \"From\" is about 5dp further from its date field than in the mockup."
     },
     {
       "summary": "The \"Change days\" button is about 8dp wider than in the mockup, with more padding on each side of its text."
+    },
+    {
+      "summary": "The summary line is set larger than in the mockup: about 14sp instead of 13sp."
+    },
+    {
+      "summary": "The \"Days a week\" and \"Which days\" labels sit too close to the control before them."
     }
   ]
 }
