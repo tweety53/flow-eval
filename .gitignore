@@ -7,3 +7,4 @@ spectre/changes/
 /runs/
 /flow-eval
 .DS_Store
+.flow/sdd/
