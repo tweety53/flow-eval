@@ -1,0 +1,12 @@
+{
+  "id": "rate-limiter-burst",
+  "role": "impl",
+  "title": "Fix token-bucket rate limiter concurrency and burst clamping",
+  "description": "Make the token-bucket limiter concurrency-safe under -race, cap refilled tokens at burst, and handle non-monotonic clock steps.",
+  "tags": ["go", "concurrency", "bugfix"],
+  "verify": [
+    "go vet ./...",
+    "go test -race -count=1 ./..."
+  ],
+  "files": ["limiter.go", "limiter_test.go"]
+}

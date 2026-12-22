@@ -1,0 +1,12 @@
+{
+  "id": "csv-stream-filter",
+  "role": "impl",
+  "title": "Implement streaming CSV column filter",
+  "description": "Filter CSV rows by named column predicate while preserving header, quoted fields, and streaming row-by-row.",
+  "tags": ["go", "io", "csv"],
+  "verify": [
+    "go vet ./...",
+    "go test -race -count=1 ./..."
+  ],
+  "files": ["filter.go", "filter_test.go"]
+}

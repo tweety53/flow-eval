@@ -1,0 +1,7 @@
+{
+  "id": "card-exact-match",
+  "role": "visual",
+  "title": "Workout summary card exact match",
+  "description": "Control case where capture matches mockup pixel-for-pixel.",
+  "tags": ["match", "control", "card"]
+}

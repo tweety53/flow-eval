@@ -1,0 +1,11 @@
+{
+  "verdict": "mismatch",
+  "defects": [
+    {
+      "summary": "Selected chip is missing its blue border outline."
+    },
+    {
+      "summary": "Right-hand chip is vertically misaligned (shifted down relative to the left chip)."
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "id": "header-wrong-color-and-spacing",
+  "role": "visual",
+  "title": "Header bar filled grey with wrong accent border",
+  "description": "Top bar is filled grey instead of matching the page background, and the bottom hairline is missing.",
+  "tags": ["mismatch", "color", "header"]
+}

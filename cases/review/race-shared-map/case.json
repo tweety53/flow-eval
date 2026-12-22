@@ -1,0 +1,7 @@
+{
+  "id": "race-shared-map",
+  "role": "review",
+  "title": "Concurrent map write and swallowed error in metrics collector",
+  "description": "Goroutines write to a shared map without synchronization and drop errors.",
+  "tags": ["concurrency", "race", "go"]
+}

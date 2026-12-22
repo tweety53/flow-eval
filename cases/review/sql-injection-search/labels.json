@@ -1,0 +1,18 @@
+{
+  "defects": [
+    {
+      "id": "D1",
+      "file": "internal/users/repo.go",
+      "line": 19,
+      "severity": "critical",
+      "summary": "SQL injection: query is interpolated into the SQL string with fmt.Sprintf instead of using a parameterized placeholder."
+    },
+    {
+      "id": "D2",
+      "file": "internal/users/repo.go",
+      "line": 20,
+      "severity": "important",
+      "summary": "Resource leak: rows.Close() is never called (missing defer rows.Close()), leaking DB connections especially on scan error."
+    }
+  ]
+}

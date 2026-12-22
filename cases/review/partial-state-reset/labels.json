@@ -1,0 +1,11 @@
+{
+  "defects": [
+    {
+      "id": "D1",
+      "file": "SettingsState.kt",
+      "line": 32,
+      "severity": "important",
+      "summary": "State drift: chooseUnit (and chooseWorkoutMode) unconditionally clears loadFailed = false after saving only one field, hiding the retry state while the other field still holds an unconfirmed default."
+    }
+  ]
+}

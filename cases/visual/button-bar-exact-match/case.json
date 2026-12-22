@@ -1,0 +1,7 @@
+{
+  "id": "button-bar-exact-match",
+  "role": "visual",
+  "title": "Action button bar exact match",
+  "description": "Control case where primary and secondary action buttons match mockup.",
+  "tags": ["match", "control", "buttons"]
+}

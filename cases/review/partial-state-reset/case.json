@@ -1,0 +1,7 @@
+{
+  "id": "partial-state-reset",
+  "role": "review",
+  "title": "Shared loadFailed flag cleared by partial field save",
+  "description": "Saving unit clears loadFailed even when workoutMode was never confirmed from the server.",
+  "tags": ["state-drift", "frontend", "kotlin"]
+}

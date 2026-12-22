@@ -1,0 +1,12 @@
+{
+  "id": "retry-backoff-context",
+  "role": "impl",
+  "title": "Fix retry loop context cancellation and non-retryable error handling",
+  "description": "Make Do respect ctx.Done() during backoff wait, stop immediately on non-retryable errors, and cap attempts cleanly.",
+  "tags": ["go", "context", "error-handling"],
+  "verify": [
+    "go vet ./...",
+    "go test -race -count=1 ./..."
+  ],
+  "files": ["retry.go", "retry_test.go"]
+}

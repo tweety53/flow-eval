@@ -1,0 +1,12 @@
+{
+  "id": "lru-cache-eviction",
+  "role": "impl",
+  "title": "Implement generic O(1) LRU cache",
+  "description": "Implement Get, Put, Delete, and Len with least-recently-used eviction at capacity.",
+  "tags": ["go", "data-structures", "generics"],
+  "verify": [
+    "go vet ./...",
+    "go test -race -count=1 ./..."
+  ],
+  "files": ["lru.go", "lru_test.go"]
+}

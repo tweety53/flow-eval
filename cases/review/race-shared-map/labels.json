@@ -1,0 +1,11 @@
+{
+  "defects": [
+    {
+      "id": "D1",
+      "file": "internal/health/check.go",
+      "line": 25,
+      "severity": "critical",
+      "summary": "Data race / fatal concurrent map write: multiple goroutines write to results[target] without a mutex."
+    }
+  ]
+}

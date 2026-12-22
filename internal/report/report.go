@@ -1,0 +1,163 @@
+// Package report formats structured terminal output, JSON exports, and a local HTML viewer
+// backed by SQLite for easy reading and run-to-run diffing.
+package report
+
+import (
+	json "encoding/json/v2"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/tweety53/flow-eval/internal/store"
+)
+
+// WriteJSON encodes v as indented JSON.
+func WriteJSON(w io.Writer, v any) error {
+	data, err := json.Marshal(v, json.Deterministic(true))
+	if err != nil {
+		return err
+	}
+	// Pretty-print with 2-space indent via jsontext or standard formatting.
+	_, err = fmt.Fprintf(w, "%s\n", data)
+	return err
+}
+
+// WriteRunList prints a clean aligned table of runs.
+func WriteRunList(w io.Writer, runs []store.RunSummary) {
+	if len(runs) == 0 {
+		fmt.Fprintln(w, "No runs recorded yet.")
+		return
+	}
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tROLE\tMODEL\tEFFORT\tPASS\tSCORE\tCOST\tAVG WALL\tTAG")
+	for _, r := range runs {
+		tag := ""
+		if r.IsBaseline {
+			tag = "★ baseline"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t$%.4f\t%.1fs\t%s\n",
+			r.ID, r.Role, r.Model, r.Effort,
+			r.Passes, r.ValidTrials, r.PassRate*100,
+			r.MeanScore, r.TotalCostUSD, float64(r.AvgWallMS)/1000, tag)
+	}
+	tw.Flush()
+}
+
+// WriteRunDetail prints a structured single-run report.
+func WriteRunDetail(w io.Writer, d store.RunDetail) {
+	s := d.Summary
+	fmt.Fprintf(w, "Run:      %s", s.ID)
+	if s.IsBaseline {
+		fmt.Fprint(w, "  [★ BASELINE]")
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Role:     %s  |  Harness: %s  |  Model: %s (%s)  |  k=%d\n",
+		s.Role, s.Harness, s.Model, s.Effort, s.K)
+	if s.PromptName != "" {
+		fmt.Fprintf(w, "Prompt:   %s (%s)\n", s.PromptName, shortHash(s.PromptHash))
+	}
+	fmt.Fprintf(w, "Summary:  pass %d/%d (%.0f%%)  |  score %.1f  |  cost $%.4f  |  avg wall %.1fs  |  tokens %d\n\n",
+		s.Passes, s.ValidTrials, s.PassRate*100, s.MeanScore, s.TotalCostUSD, float64(s.AvgWallMS)/1000, s.TotalTokens)
+
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "STATUS\tCASE\tPASS\tSCORE\tCOST\tAVG WALL\tNOTE")
+	for _, c := range d.Cases {
+		icon := "✅"
+		if c.ValidTrials == 0 {
+			icon = "⚠️"
+		} else if c.Passes == 0 {
+			icon = "❌"
+		} else if c.Passes < c.ValidTrials {
+			icon = "🟡"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%.1f\t$%.4f\t%.1fs\t%s\n",
+			icon, c.CaseID, c.Passes, c.ValidTrials, c.MeanScore,
+			c.TotalCostUSD, float64(c.AvgWallMS)/1000, truncate(c.Summary, 72))
+	}
+	tw.Flush()
+}
+
+// WriteRunDiff prints a structured side-by-side comparison of two runs.
+func WriteRunDiff(w io.Writer, d store.RunDiff) {
+	badge := "➖ SAME"
+	switch d.Verdict {
+	case "improved":
+		badge = "📈 IMPROVED"
+	case "regressed":
+		badge = "📉 REGRESSED"
+	}
+
+	fmt.Fprintf(w, "Diff (%s):  %s\n", d.Base.Role, badge)
+	fmt.Fprintf(w, "  Base: %s  (%s %s/%s)\n", d.Base.ID, d.Base.Harness, d.Base.Model, d.Base.Effort)
+	fmt.Fprintf(w, "  Cand: %s  (%s %s/%s)\n", d.Cand.ID, d.Cand.Harness, d.Cand.Model, d.Cand.Effort)
+	fmt.Fprintf(w, "  Delta: score %+.1f  |  pass %+.0f%%  |  cost %s  |  avg wall %+.1fs  (across %d shared cases)\n",
+		d.ScoreDelta, d.PassRateDelta*100, signedMoney(d.CostDeltaUSD), float64(d.WallMSDelta)/1000, len(d.Cases))
+	if len(d.OnlyInBase) > 0 {
+		fmt.Fprintf(w, "  Only in base: %s\n", strings.Join(d.OnlyInBase, ", "))
+	}
+	if len(d.OnlyInCand) > 0 {
+		fmt.Fprintf(w, "  Only in cand: %s\n", strings.Join(d.OnlyInCand, ", "))
+	}
+	fmt.Fprintln(w)
+
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "CHANGE\tCASE\tBASE\tCAND\tΔ SCORE\tΔ COST")
+	for _, c := range d.Cases {
+		icon := "·"
+		switch c.Status {
+		case "improved":
+			icon = "▲"
+		case "regressed":
+			icon = "▼"
+		}
+		fmt.Fprintf(tw, "%s %s\t%s\t%.1f (%d/%d)\t%.1f (%d/%d)\t%+.1f\t%s\n",
+			icon, c.Status, c.CaseID,
+			c.BaseScore, c.BasePasses, c.BaseValid,
+			c.CandScore, c.CandPasses, c.CandValid,
+			c.ScoreDelta, signedMoney(c.CostDeltaUSD))
+	}
+	tw.Flush()
+
+	// Print concise drill-down for changed or failing cases.
+	var notes []store.CaseDiff
+	for _, c := range d.Cases {
+		if c.Status != "same" || c.CandPasses < c.CandValid {
+			notes = append(notes, c)
+		}
+	}
+	if len(notes) > 0 {
+		fmt.Fprintln(w, "\nCase differences & failures:")
+		for _, c := range notes {
+			fmt.Fprintf(w, "  • %s [%s]:\n", c.CaseID, c.Status)
+			if c.BaseSummary != "" {
+				fmt.Fprintf(w, "      base: %s\n", truncate(c.BaseSummary, 100))
+			}
+			if c.CandSummary != "" {
+				fmt.Fprintf(w, "      cand: %s\n", truncate(c.CandSummary, 100))
+			}
+		}
+	}
+}
+
+func signedMoney(v float64) string {
+	if v < 0 {
+		return fmt.Sprintf("-$%.4f", -v)
+	}
+	return fmt.Sprintf("+$%.4f", v)
+}
+
+func shortHash(h string) string {
+	if len(h) > 8 {
+		return h[:8]
+	}
+	return h
+}
+
+func truncate(s string, max int) string {
+	s = strings.ReplaceAll(strings.TrimSpace(s), "\n", " ")
+	if len(s) <= max {
+		return s
+	}
+	return s[:max-1] + "…"
+}

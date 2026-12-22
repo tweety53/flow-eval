@@ -1,0 +1,35 @@
+diff --git a/internal/health/check.go b/internal/health/check.go
+index 1111111..2222222 100644
+--- a/internal/health/check.go
++++ b/internal/health/check.go
+@@ -1,6 +1,33 @@
+ package health
+ 
++import (
++	"context"
++	"net/http"
++	"sync"
++)
++
++func CheckAll(ctx context.Context, urls []string) map[string]int {
++	results := make(map[string]int, len(urls))
++	var wg sync.WaitGroup
++	for _, u := range urls {
++		wg.Add(1)
++		go func(target string) {
++			defer wg.Done()
++			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
++			if err != nil {
++				return
++			}
++			resp, err := http.DefaultClient.Do(req)
++			if err != nil {
++				return
++			}
++			defer resp.Body.Close()
++			results[target] = resp.StatusCode
++		}(u)
++	}
++	wg.Wait()
++	return results
++}

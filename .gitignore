@@ -1,5 +1,9 @@
 .superpowers/
 spectre/changes/
 .worktrees/
+.idea/
 /bin/
+/data/
+/runs/
+/flow-eval
 .DS_Store

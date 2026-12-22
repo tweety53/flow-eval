@@ -1,0 +1,7 @@
+{
+  "id": "auth-idor-bypass",
+  "role": "review",
+  "title": "Missing ownership check (IDOR) in invoice endpoint",
+  "description": "HTTP handler fetches and returns an invoice by ID without checking that it belongs to the authenticated user.",
+  "tags": ["security", "authz", "http"]
+}

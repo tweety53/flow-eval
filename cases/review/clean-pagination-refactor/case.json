@@ -1,0 +1,7 @@
+{
+  "id": "clean-pagination-refactor",
+  "role": "review",
+  "title": "Clean pagination helper with zero defects",
+  "description": "Control case with no real defects to test false-positive discipline.",
+  "tags": ["clean", "control", "go"]
+}

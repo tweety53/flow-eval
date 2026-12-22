@@ -1,0 +1,25 @@
+diff --git a/internal/page/paginate.go b/internal/page/paginate.go
+index 1111111..2222222 100644
+--- a/internal/page/paginate.go
++++ b/internal/page/paginate.go
+@@ -1,6 +1,27 @@
+ package page
+ 
++const (
++	DefaultLimit = 20
++	MaxLimit     = 100
++)
++
++// Clamp normalizes offset and limit query parameters into safe bounds.
++func Clamp(offset, limit int) (int, int) {
++	if offset < 0 {
++		offset = 0
++	}
++	if limit <= 0 {
++		limit = DefaultLimit
++	}
++	if limit > MaxLimit {
++		limit = MaxLimit
++	}
++	return offset, limit
++}

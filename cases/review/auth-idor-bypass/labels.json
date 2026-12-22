@@ -1,0 +1,11 @@
+{
+  "defects": [
+    {
+      "id": "D1",
+      "file": "internal/billing/handler.go",
+      "line": 25,
+      "severity": "critical",
+      "summary": "Broken access control (IDOR): GetInvoiceHandler never checks inv.OwnerID == userID, allowing any authenticated user to read any invoice by ID."
+    }
+  ]
+}

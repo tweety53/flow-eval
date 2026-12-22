@@ -1,0 +1,63 @@
+package grade
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/tweety53/flow-eval/internal/cases"
+)
+
+type fakeJudge struct {
+	out  ReviewJudgeOutput
+	cost float64
+}
+
+func (f fakeJudge) GradeReview(context.Context, string, cases.ReviewLabels, string) (ReviewJudgeOutput, float64, error) {
+	return f.out, f.cost, nil
+}
+
+func TestGradeReviewScoring(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "diff.patch"), []byte("diff --git a/x.go b/x.go\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "labels.json"), []byte(`{"defects":[{"id":"D1","file":"x.go","severity":"critical","summary":"bug"}]}`), 0o644)
+	c := cases.Case{ID: "r1", Role: "review", Dir: dir}
+
+	res, err := GradeReview(context.Background(), c, "report", fakeJudge{
+		out: ReviewJudgeOutput{Matched: []string{"D1"}, Summary: "caught D1"},
+	})
+	if err != nil {
+		t.Fatalf("GradeReview: %v", err)
+	}
+	if !res.Passed || res.Score != 100 {
+		t.Fatalf("got passed=%v score=%.1f, want true/100", res.Passed, res.Score)
+	}
+
+	// Clean diff with a false positive must fail.
+	_ = os.WriteFile(filepath.Join(dir, "labels.json"), []byte(`{"defects":[]}`), 0o644)
+	res, err = GradeReview(context.Background(), c, "report", fakeJudge{
+		out: ReviewJudgeOutput{FalsePositives: []string{"bogus nit"}},
+	})
+	if err != nil {
+		t.Fatalf("GradeReview clean: %v", err)
+	}
+	if res.Passed || res.Score != 60 {
+		t.Fatalf("clean diff with 1 FP: got passed=%v score=%.1f, want false/60", res.Passed, res.Score)
+	}
+}
+
+func TestGradeVisual(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "labels.json"), []byte(`{"verdict":"mismatch","defects":[{"summary":"wrong color"}]}`), 0o644)
+	c := cases.Case{ID: "v1", Role: "visual", Dir: dir}
+
+	res, err := GradeVisual(c, `{"verdict":"mismatch","defects":["wrong color"]}`)
+	if err != nil || !res.Passed || res.Score != 100 {
+		t.Fatalf("mismatch hit: res=%+v err=%v", res, err)
+	}
+	res, err = GradeVisual(c, `{"verdict":"match","defects":[]}`)
+	if err != nil || res.Passed || res.Score != 0 {
+		t.Fatalf("false pass: res=%+v err=%v", res, err)
+	}
+}

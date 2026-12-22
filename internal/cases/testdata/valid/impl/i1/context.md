@@ -1,1 +1,0 @@
-Proposal and design.

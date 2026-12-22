@@ -1,0 +1,38 @@
+diff --git a/internal/users/repo.go b/internal/users/repo.go
+index 1111111..2222222 100644
+--- a/internal/users/repo.go
++++ b/internal/users/repo.go
+@@ -1,12 +1,35 @@
+ package users
+ 
+ import (
++	"context"
+ 	"database/sql"
++	"fmt"
+ )
+ 
+ type Repo struct {
+ 	db *sql.DB
+ }
++
++type User struct {
++	ID    int64
++	Email string
++}
++
++func (r *Repo) SearchByEmail(ctx context.Context, query string) ([]User, error) {
++	stmt := fmt.Sprintf("SELECT id, email FROM users WHERE email LIKE '%%%s%%' ORDER BY id LIMIT 50", query)
++	rows, err := r.db.QueryContext(ctx, stmt)
++	if err != nil {
++		return nil, err
++	}
++	var out []User
++	for rows.Next() {
++		var u User
++		if err := rows.Scan(&u.ID, &u.Email); err != nil {
++			return nil, err
++		}
++		out = append(out, u)
++	}
++	return out, rows.Err()
++}

@@ -1,0 +1,42 @@
+diff --git a/SettingsState.kt b/SettingsState.kt
+index 1111111..2222222 100644
+--- a/SettingsState.kt
++++ b/SettingsState.kt
+@@ -12,18 +12,35 @@ class SettingsState(private val api: SettingsApi) {
+     var unit: String = "KG"
+     var workoutMode: String = "FOCUS"
+     var loadFailed: Boolean = false
+ 
+     suspend fun load() {
+         try {
+             val remote = api.getSettings()
+             unit = remote.unit
+             workoutMode = remote.workoutMode
+             loadFailed = false
+         } catch (e: Exception) {
+             loadFailed = true
+         }
+     }
++
++    suspend fun chooseUnit(newUnit: String) {
++        val prev = unit
++        unit = newUnit
++        try {
++            api.updateUnit(newUnit)
++            loadFailed = false
++        } catch (e: Exception) {
++            unit = prev
++        }
++    }
++
++    suspend fun chooseWorkoutMode(newMode: String) {
++        val prev = workoutMode
++        workoutMode = newMode
++        try {
++            api.updateWorkoutMode(newMode)
++            loadFailed = false
++        } catch (e: Exception) {
++            workoutMode = prev
++        }
++    }
+ }

@@ -1,0 +1,12 @@
+{
+  "id": "json-patch-merge",
+  "role": "impl",
+  "title": "Implement RFC 7396 JSON Merge Patch",
+  "description": "Implement MergePatch with recursive object merge, null key deletion, array replacement, and invalid JSON handling.",
+  "tags": ["go", "json", "rfc7396"],
+  "verify": [
+    "go vet ./...",
+    "go test -race -count=1 ./..."
+  ],
+  "files": ["merge.go", "merge_test.go"]
+}

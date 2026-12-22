@@ -1,0 +1,7 @@
+{
+  "id": "sql-injection-search",
+  "role": "review",
+  "title": "SQL injection and leaked rows in user search",
+  "description": "Repository search query interpolates user input directly and fails to close sql.Rows.",
+  "tags": ["security", "sql", "go"]
+}
