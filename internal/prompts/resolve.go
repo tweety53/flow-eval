@@ -81,23 +81,20 @@ func resolveFlow(role, flowRole, agentsDir string) (Resolved, error) {
 - Edit files directly in the current working directory (already an isolated workspace on branch ` + "`eval-trial`" + `; do NOT create a separate git worktree or commit/push).
 - Run the project's tests (` + "`go vet ./...`" + ` and ` + "`go test -race -count=1 ./...`" + `) before finishing.
 `
-	case "review-primary", "review-principles", "review-failure-modes", "review-security", "review-performance":
+	case "review-primary", "review-principles", "review-failure-modes", "review-security", "review-performance", "review-test-sanity", "review-mutation":
 		lens := strings.TrimPrefix(flowRole, "review-")
-		files = []string{"skills/flow/reviewers.md"}
-		label = "skills/flow/reviewers.md#" + lens
-		suffix = fmt.Sprintf(`
+		files = []string{"skills/flow/reviewers/common.md", "skills/flow/reviewers/" + lens + ".md"}
+		label = "skills/flow/reviewers/" + lens + ".md"
+		suffix = `
 ---
-## Eval Dispatch
-SLOT: %s
-Note: You are running inside flow-eval on an inline diff (no worktree files or report file to write).
-Apply The contract and the %q lens above to the diff below.
+## Eval Output Format
 Return ONLY valid JSON matching this schema:
 {"defects":[{"file":"path","line":42,"severity":"critical|important","summary":"concrete defect and why it breaks"}]}
 
 ## Diff
 
-`+"```diff\n{{.Diff}}\n```"+`
-`, lens, lens)
+` + "```diff\n{{.Diff}}\n```" + `
+`
 	case "visual-verify":
 		files = []string{"skills/flow/visual-verify.md"}
 		label = "skills/flow/visual-verify.md"
