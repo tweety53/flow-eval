@@ -30,14 +30,18 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tROLE\tMODEL\tEFFORT\tPASS\tSCORE\tCOST\tAVG WALL\tTAG")
+	fmt.Fprintln(tw, "ID\tROLE\tFLOW ROLE\tMODEL\tEFFORT\tPASS\tSCORE\tCOST\tAVG WALL\tTAG")
 	for _, r := range runs {
 		tag := ""
 		if r.IsBaseline {
 			tag = "★ baseline"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t$%.4f\t%.1fs\t%s\n",
-			r.ID, r.Role, r.Model, r.Effort,
+		fr := r.FlowRole
+		if fr == "" {
+			fr = "standalone"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t$%.4f\t%.1fs\t%s\n",
+			r.ID, r.Role, fr, r.Model, r.Effort,
 			r.Passes, r.ValidTrials, r.PassRate*100,
 			r.MeanScore, r.TotalCostUSD, float64(r.AvgWallMS)/1000, tag)
 	}
@@ -54,6 +58,9 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "Role:     %s  |  Harness: %s  |  Model: %s (%s)  |  k=%d\n",
 		s.Role, s.Harness, s.Model, s.Effort, s.K)
+	if s.FlowRole != "" {
+		fmt.Fprintf(w, "Flow:     %s\n", s.FlowRole)
+	}
 	if s.PromptName != "" {
 		fmt.Fprintf(w, "Prompt:   %s (%s)\n", s.PromptName, shortHash(s.PromptHash))
 	}
@@ -89,8 +96,11 @@ func WriteRunDiff(w io.Writer, d store.RunDiff) {
 	}
 
 	fmt.Fprintf(w, "Diff (%s):  %s\n", d.Base.Role, badge)
-	fmt.Fprintf(w, "  Base: %s  (%s %s/%s)\n", d.Base.ID, d.Base.Harness, d.Base.Model, d.Base.Effort)
-	fmt.Fprintf(w, "  Cand: %s  (%s %s/%s)\n", d.Cand.ID, d.Cand.Harness, d.Cand.Model, d.Cand.Effort)
+	fmt.Fprintf(w, "  Base: %s  (%s %s/%s%s)\n", d.Base.ID, d.Base.Harness, d.Base.Model, d.Base.Effort, flowRoleTag(d.Base.FlowRole))
+	fmt.Fprintf(w, "  Cand: %s  (%s %s/%s%s)\n", d.Cand.ID, d.Cand.Harness, d.Cand.Model, d.Cand.Effort, flowRoleTag(d.Cand.FlowRole))
+	if d.Base.PromptHash != d.Cand.PromptHash {
+		fmt.Fprintf(w, "  Prompt: %s (%s) -> %s (%s)\n", d.Base.PromptName, shortHash(d.Base.PromptHash), d.Cand.PromptName, shortHash(d.Cand.PromptHash))
+	}
 	fmt.Fprintf(w, "  Delta: score %+.1f  |  pass %+.0f%%  |  cost %s  |  avg wall %+.1fs  (across %d shared cases)\n",
 		d.ScoreDelta, d.PassRateDelta*100, signedMoney(d.CostDeltaUSD), float64(d.WallMSDelta)/1000, len(d.Cases))
 	if len(d.OnlyInBase) > 0 {
@@ -138,6 +148,13 @@ func WriteRunDiff(w io.Writer, d store.RunDiff) {
 			}
 		}
 	}
+}
+
+func flowRoleTag(fr string) string {
+	if fr == "" {
+		return ""
+	}
+	return " · flow:" + fr
 }
 
 func signedMoney(v float64) string {

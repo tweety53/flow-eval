@@ -26,6 +26,7 @@ import (
 // Config configures one eval run.
 type Config struct {
 	Role       string
+	FlowRole   string
 	Harness    harness.Harness
 	Model      string
 	Effort     string
@@ -76,11 +77,13 @@ func Execute(ctx context.Context, cfg Config) (string, error) {
 	if err := cfg.Store.CreateRun(ctx, store.Run{
 		ID:         id,
 		Role:       cfg.Role,
+		FlowRole:   cfg.FlowRole,
 		Harness:    cfg.Harness.Name(),
 		Model:      cfg.Model,
 		Effort:     cfg.Effort,
 		PromptName: cfg.PromptPath,
 		PromptHash: promptHash,
+		PromptText: string(promptRaw),
 		K:          cfg.K,
 		StartedAt:  started,
 		Notes:      cfg.Notes,

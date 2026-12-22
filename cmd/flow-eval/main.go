@@ -77,6 +77,7 @@ func usage(w io.Writer) {
 func runCmd(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	role := fs.String("role", "", "role: impl, review, or visual")
+	flowRole := fs.String("flow-role", "", "optional /flow role label (e.g. implementer, review-primary, review-principles, visual-verify)")
 	harnessName := fs.String("harness", "claude", "harness: claude or agy")
 	model := fs.String("model", "", "model name (e.g. sonnet, haiku, opus)")
 	effort := fs.String("effort", "low", "effort level")
@@ -156,6 +157,7 @@ func runCmd(args []string) int {
 
 	id, err := run.Execute(ctx, run.Config{
 		Role:       *role,
+		FlowRole:   *flowRole,
 		Harness:    h,
 		Model:      *model,
 		Effort:     *effort,

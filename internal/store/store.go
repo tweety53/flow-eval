@@ -21,11 +21,13 @@ const schema = `
 CREATE TABLE IF NOT EXISTS runs (
 	id          TEXT PRIMARY KEY,
 	role        TEXT NOT NULL,
+	flow_role   TEXT NOT NULL DEFAULT '',
 	harness     TEXT NOT NULL,
 	model       TEXT NOT NULL,
 	effort      TEXT NOT NULL,
 	prompt_name TEXT NOT NULL DEFAULT '',
 	prompt_hash TEXT NOT NULL DEFAULT '',
+	prompt_text TEXT NOT NULL DEFAULT '',
 	k           INTEGER NOT NULL,
 	started_at  TEXT NOT NULL,
 	finished_at TEXT NOT NULL DEFAULT '',
@@ -71,7 +73,7 @@ var ErrNotFound = errors.New("not found")
 
 const runSummarySelect = `
 		SELECT
-			r.id, r.role, r.harness, r.model, r.effort, r.prompt_name, r.prompt_hash,
+			r.id, r.role, r.flow_role, r.harness, r.model, r.effort, r.prompt_name, r.prompt_hash, r.prompt_text,
 			r.k, r.started_at, r.finished_at, r.notes,
 			CASE WHEN b.run_id IS NOT NULL THEN 1 ELSE 0 END AS is_baseline,
 			COUNT(DISTINCT t.case_id) AS cases_count,
@@ -97,11 +99,13 @@ type Store struct {
 type Run struct {
 	ID         string    `json:"id"`
 	Role       string    `json:"role"`
+	FlowRole   string    `json:"flow_role,omitempty"`
 	Harness    string    `json:"harness"`
 	Model      string    `json:"model"`
 	Effort     string    `json:"effort"`
 	PromptName string    `json:"prompt_name,omitempty"`
 	PromptHash string    `json:"prompt_hash,omitempty"`
+	PromptText string    `json:"prompt_text,omitempty"`
 	K          int       `json:"k"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at,omitzero"`
@@ -229,7 +233,46 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
+	if err := migrateRunsColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate runs columns: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+func migrateRunsColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(runs)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	rows.Close()
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"flow_role", `ALTER TABLE runs ADD COLUMN flow_role TEXT NOT NULL DEFAULT ''`},
+		{"prompt_text", `ALTER TABLE runs ADD COLUMN prompt_text TEXT NOT NULL DEFAULT ''`},
+	} {
+		if !existing[col.name] {
+			if _, err := db.Exec(col.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Close closes the underlying SQLite connection.
@@ -242,9 +285,9 @@ func (s *Store) CreateRun(ctx context.Context, r Run) error {
 		finished = r.FinishedAt.UTC().Format(time.RFC3339Nano)
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO runs (id, role, harness, model, effort, prompt_name, prompt_hash, k, started_at, finished_at, notes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Role, r.Harness, r.Model, r.Effort, r.PromptName, r.PromptHash, r.K,
+		INSERT INTO runs (id, role, flow_role, harness, model, effort, prompt_name, prompt_hash, prompt_text, k, started_at, finished_at, notes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Role, r.FlowRole, r.Harness, r.Model, r.Effort, r.PromptName, r.PromptHash, r.PromptText, r.K,
 		r.StartedAt.UTC().Format(time.RFC3339Nano), finished, r.Notes,
 	)
 	if err != nil {
@@ -622,7 +665,7 @@ func scanRunSummary(sc scanner) (RunSummary, error) {
 	var isBase int
 	var avgWall float64
 	err := sc.Scan(
-		&rs.ID, &rs.Role, &rs.Harness, &rs.Model, &rs.Effort, &rs.PromptName, &rs.PromptHash,
+		&rs.ID, &rs.Role, &rs.FlowRole, &rs.Harness, &rs.Model, &rs.Effort, &rs.PromptName, &rs.PromptHash, &rs.PromptText,
 		&rs.K, &started, &finished, &rs.Notes,
 		&isBase, &rs.CasesCount, &rs.TrialsTotal, &rs.ValidTrials, &rs.Passes,
 		&rs.InfraErrors, &rs.MeanScore, &rs.TotalCostUSD, &avgWall, &rs.TotalTokens,

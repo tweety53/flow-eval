@@ -39,6 +39,7 @@ func TestExecuteVisualEndToEnd(t *testing.T) {
 
 	id, err := Execute(ctx, Config{
 		Role:       "visual",
+		FlowRole:   "visual-verify",
 		Harness:    fakeHarness{text: `{"verdict":"match","defects":[]}`},
 		Model:      "test-model",
 		Effort:     "low",
@@ -55,7 +56,7 @@ func TestExecuteVisualEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}
-	if detail.Summary.Passes != 2 || detail.Summary.MeanScore != 100 {
+	if detail.Summary.Passes != 2 || detail.Summary.MeanScore != 100 || detail.Summary.FlowRole != "visual-verify" || detail.Summary.PromptText == "" {
 		t.Fatalf("unexpected summary: %+v", detail.Summary)
 	}
 

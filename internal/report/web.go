@@ -182,6 +182,7 @@ var funcMap = template.FuncMap{
 		}
 		return fmt.Sprintf("%d", n)
 	},
+	"shortHash":   shortHash,
 	"signedScore": func(v float64) string { return fmt.Sprintf("%+.1f", v) },
 	"signedPct":   func(v float64) string { return fmt.Sprintf("%+.0f%%", v*100) },
 	"signedMoney": signedMoney,
@@ -258,6 +259,8 @@ tr.infra { background: var(--warn-bg); }
 .badge.bad { background: var(--bad-bg); color: var(--bad-fg); }
 .badge.warn { background: var(--warn-bg); color: var(--warn-fg); }
 .badge.base { background: var(--accent-soft); color: var(--accent); }
+.badge.flow { background: #ede9fe; color: #5b21b6; }
+@media (prefers-color-scheme: dark) { .badge.flow { background: #3b0764; color: #ddd6fe; } }
 .badge.role { background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
 .btn { display: inline-block; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--fg); text-decoration: none; font-size: 12px; font-weight: 600; cursor: pointer; }
 .btn:hover { border-color: var(--accent); color: var(--accent); }
@@ -310,8 +313,9 @@ var indexTmpl = template.Must(template.New("index").Funcs(funcMap).Parse(`<!doct
     <td>
       <a href="/runs/{{.ID}}"><strong>{{.Model}}</strong></a>
       <span class="muted small">({{.Effort}})</span>
+      {{if .FlowRole}}<span class="badge flow">flow: {{.FlowRole}}</span>{{else}}<span class="badge role">standalone</span>{{end}}
       {{if .IsBaseline}}<span class="badge base">★ baseline</span>{{end}}
-      <div class="muted small">{{.StartedAt.Format "Jan 02 15:04"}} · {{.Harness}} · <code>{{.ID}}</code></div>
+      <div class="muted small">{{.StartedAt.Format "Jan 02 15:04"}} · {{.Harness}}{{if .PromptName}} · {{.PromptName}} ({{shortHash .PromptHash}}){{end}}</div>
     </td>
     <td><span class="badge role">{{.Role}}</span></td>
     <td>{{.Passes}}/{{.ValidTrials}} <span class="muted small">({{pct .PassRate}})</span></td>
@@ -359,7 +363,7 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`<!doctype 
 <body>
 <header>
   <div>
-    <h1>{{.Summary.Model}} <span class="muted small">({{.Summary.Effort}})</span> {{if .Summary.IsBaseline}}<span class="badge base">★ baseline</span>{{end}}</h1>
+    <h1>{{.Summary.Model}} <span class="muted small">({{.Summary.Effort}})</span> {{if .Summary.FlowRole}}<span class="badge flow">flow: {{.Summary.FlowRole}}</span>{{else}}<span class="badge role">standalone</span>{{end}} {{if .Summary.IsBaseline}}<span class="badge base">★ baseline</span>{{end}}</h1>
     <div class="muted small">{{.Summary.Role}} · {{.Summary.Harness}} · {{.Summary.StartedAt.Format "Jan 02 15:04"}} · <code>{{.Summary.ID}}</code></div>
   </div>
   <nav>
@@ -377,6 +381,10 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`<!doctype 
   <div class="card"><div class="label">Est. Cost</div><div class="value">{{money .Summary.TotalCostUSD}}</div><div class="sub">{{tok .Summary.TotalTokens}} tokens</div></div>
   <div class="card"><div class="label">Avg Wall</div><div class="value">{{sec .Summary.AvgWallMS}}</div><div class="sub">k={{.Summary.K}}</div></div>
 </div>
+<details>
+  <summary>Prompt Snapshot — {{or .Summary.PromptName "default"}} {{if .Summary.PromptHash}}<span class="muted small">({{shortHash .Summary.PromptHash}})</span>{{end}}</summary>
+  {{if .Summary.PromptText}}<pre>{{.Summary.PromptText}}</pre>{{else}}<p class="muted small">No prompt snapshot stored for this run.</p>{{end}}
+</details>
 <h2>Cases</h2>
 <table>
   <thead><tr><th>Case</th><th>Pass</th><th>Score</th><th>Est. Cost</th><th>Avg Wall</th><th>Summary</th></tr></thead>
@@ -426,14 +434,14 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
   <label>Base ({{.Role}})
     <select name="base" onchange="this.form.submit()">
       {{range .RoleRuns}}
-      <option value="{{.ID}}" {{if eq .ID $.BaseID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★ baseline{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
+      <option value="{{.ID}}" {{if eq .ID $.BaseID}}selected{{end}}>{{.Model}} ({{.Effort}}){{if .FlowRole}} [flow:{{.FlowRole}}]{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★ baseline{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
       {{end}}
     </select>
   </label>
   <label>Candidate ({{.Role}})
     <select name="cand" onchange="this.form.submit()">
       {{range .RoleRuns}}
-      <option value="{{.ID}}" {{if eq .ID $.CandID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★ baseline{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
+      <option value="{{.ID}}" {{if eq .ID $.CandID}}selected{{end}}>{{.Model}} ({{.Effort}}){{if .FlowRole}} [flow:{{.FlowRole}}]{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★ baseline{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
       {{end}}
     </select>
   </label>
@@ -471,6 +479,19 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
 </div>
 {{if .OnlyInBase}}<p class="muted small">Only in base: {{range $i, $c := .OnlyInBase}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
 {{if .OnlyInCand}}<p class="muted small">Only in candidate: {{range $i, $c := .OnlyInCand}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
+<details {{if ne .Base.PromptHash .Cand.PromptHash}}open{{end}}>
+  <summary>Prompt Snapshots {{if ne .Base.PromptHash .Cand.PromptHash}}<span class="badge warn">prompts differ</span>{{else}}<span class="badge ok">same prompt</span>{{end}}</summary>
+  <div class="grid2">
+    <div>
+      <h4>Base: {{or .Base.PromptName "—"}} ({{shortHash .Base.PromptHash}}) {{if .Base.FlowRole}}<span class="badge flow">flow: {{.Base.FlowRole}}</span>{{else}}<span class="badge role">standalone</span>{{end}}</h4>
+      {{if .Base.PromptText}}<pre>{{.Base.PromptText}}</pre>{{else}}<p class="muted small">No prompt snapshot stored.</p>{{end}}
+    </div>
+    <div>
+      <h4>Candidate: {{or .Cand.PromptName "—"}} ({{shortHash .Cand.PromptHash}}) {{if .Cand.FlowRole}}<span class="badge flow">flow: {{.Cand.FlowRole}}</span>{{else}}<span class="badge role">standalone</span>{{end}}</h4>
+      {{if .Cand.PromptText}}<pre>{{.Cand.PromptText}}</pre>{{else}}<p class="muted small">No prompt snapshot stored.</p>{{end}}
+    </div>
+  </div>
+</details>
 <table>
   <thead>
     <tr><th>Case</th><th>Status</th><th>Base ({{.Base.Model}})</th><th>Candidate ({{.Cand.Model}})</th><th>Δ Score</th><th>Δ Wall</th><th>Δ Cost</th></tr>
