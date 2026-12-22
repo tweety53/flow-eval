@@ -324,8 +324,8 @@ func newCaseTrial(role string, t store.Trial, expected string) caseTrialView {
 		if v.Verdict = newVerdict(t, nil); v.Verdict != nil {
 			v.Outcome, v.Judge = reviewOutcome(*v.Verdict), t.Summary
 		}
-		report, err := grade.UnmarshalJSONBlock[reviewReport](t.Output)
-		if err == nil && report.Defects != nil {
+		report, err := grade.UnmarshalJSONBlock(t.Output, func(r reviewReport) bool { return r.Defects != nil })
+		if err == nil {
 			v.Findings, v.Reviewed, v.Message = report.Defects, true, ""
 		}
 	case "impl":

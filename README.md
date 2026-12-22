@@ -106,7 +106,7 @@ A visual case passes with some defects missed because it can have many small one
 
 
 - **Prices**: a cost is the model's own, on the charts and in every comparison too. The judge's is shown beside it, on the history rows, in an expanded run of a case, on the run page, and in `list` and `show`.
-- **Failed judge calls**: a judge call that fails without reporting its price is "not recorded", never $0; a total with one shows the known part.
+- **Failed judge calls**: a trial whose judge call fails, or gives an answer without the matched defects and false positives, is not scored. A call that fails without reporting its price is "not recorded", never $0; a total with one shows the known part.
 - **Missing tests**: an accurate finding that only reports missing tests counts neither as a match nor as a false positive, unless an expected label is itself about missing tests. One claiming tests are missing when the diff has them is a false positive.
 - **Visual differences that are not defects**: the judge does not see the images. It gets the labels and the case's description; what the description calls test data or state counts neither as a match nor as a false positive.
 - **Verdict**: on the run page, each graded trial lists the defects it found and missed, its false positives, and the judge's summary. Defects are described from the case's current `labels.json`; one no longer there shows only its id. Visual defects are numbered D1, D2 and so on by their place in that file.

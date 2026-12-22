@@ -3,9 +3,11 @@ package grade
 import (
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,17 +156,81 @@ func TestHarnessJudge_VisualPromptKeepsDataInItsTags(t *testing.T) {
 	}
 }
 
-func TestUnmarshalJSONBlock_KeepsNothingOfAFailedAttempt(t *testing.T) {
+// answerHarness answers every judge call with text, or fails it with err, at a price.
+type answerHarness struct {
+	harness.Harness
+	text string
+	cost float64
+	err  error
+}
+
+func (h answerHarness) Run(context.Context, harness.Request) (harness.Response, error) {
+	return harness.Response{Text: h.text, CostUSD: h.cost}, h.err
+}
+
+func TestGrade_LeavesATrialUnscoredWhenTheJudgeFails(t *testing.T) {
+	review := visualCase(t, `{"defects":[{"id":"D1","summary":"bug"}]}`)
+	if err := os.WriteFile(filepath.Join(review.Dir, "diff.patch"), []byte("+x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	visual := visualCase(t, `{"verdict":"mismatch","defects":[{"summary":"a"}]}`)
+	paths := map[string]func(Judge) (Result, error){
+		"review": func(j Judge) (Result, error) { return GradeReview(t.Context(), review, "report", j) },
+		"visual": func(j Judge) (Result, error) {
+			return GradeVisual(t.Context(), visual, `{"verdict":"mismatch","defects":["x"]}`, j)
+		},
+	}
+	for _, tc := range []struct {
+		name    string
+		answer  answerHarness
+		unknown bool
+	}{
+		{"call failed without a price", answerHarness{err: errors.New("exit status 1")}, true},
+		{"call failed after it cost", answerHarness{cost: 0.5, err: errors.New("exit status 1")}, false},
+		{"empty object", answerHarness{text: `{}`, cost: 0.5}, false},
+		{"false positives as objects", answerHarness{text: `{"matched":["D1"],"missed":[],"false_positives":[{"description":"x"}],"summary":"s"}`, cost: 0.5}, false},
+		{"no false positives field", answerHarness{text: `{"matched":["D1"]}`, cost: 0.5}, false},
+	} {
+		for path, grade := range paths {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				res, err := grade(HarnessJudge{Harness: tc.answer})
+				if err == nil {
+					t.Fatalf("graded %+v, want an error", res)
+				}
+				if res.JudgeCost != tc.answer.cost || res.JudgeCostUnknown != tc.unknown {
+					t.Errorf("judge cost %v, unknown %v, want %v and %v", res.JudgeCost, res.JudgeCostUnknown, tc.answer.cost, tc.unknown)
+				}
+			})
+		}
+	}
+}
+
+func TestGradeVisual_ReadsDefectsGivenAsObjects(t *testing.T) {
+	c := visualCase(t, `{"verdict":"mismatch","defects":[{"summary":"a"}]}`)
+	res, err := GradeVisual(t.Context(), c, `{"verdict":"mismatch","defects":[{"where":"title"},"icon",null]}`, fakeJudge{out: ReviewJudgeOutput{Matched: []string{"D1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got VisualDetails
+	if err := json.Unmarshal([]byte(res.DetailsJSON), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{`{"where":"title"}`, "icon"}; !res.Passed || !slices.Equal(got.Defects, want) {
+		t.Errorf("passed %v (%s), defects %q, want a pass with %q", res.Passed, res.Summary, got.Defects, want)
+	}
+}
+
+func TestUnmarshalJSONBlock(t *testing.T) {
 	type report struct {
 		Defects []struct {
 			Line int `json:"line"`
 		} `json:"defects"`
 	}
-	got, err := UnmarshalJSONBlock[report](`{"defects":[{"line":1},{"line":"2-3"}]}`)
-	if err != nil || got.Defects != nil {
-		t.Errorf("got %+v, %v, want the inner object alone, without defects", got, err)
+	complete := func(r report) bool { return r.Defects != nil }
+	if got, err := UnmarshalJSONBlock(`{"defects":[{"line":1},{"line":"2-3"}]}`, complete); err == nil {
+		t.Errorf("a broken report = %+v, want an error rather than an object inside it", got)
 	}
-	if got, err := UnmarshalJSONBlock[report](`Done {ok}: {"defects":[{"line":4}]} bye`); err != nil || len(got.Defects) != 1 || got.Defects[0].Line != 4 {
+	if got, err := UnmarshalJSONBlock(`Done {ok}: {"defects":[{"line":4}]} bye`, complete); err != nil || len(got.Defects) != 1 || got.Defects[0].Line != 4 {
 		t.Errorf("a report within prose = %+v, %v", got, err)
 	}
 }

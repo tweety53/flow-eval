@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -149,7 +150,9 @@ func (j HarnessJudge) ask(ctx context.Context, prompt string) (ReviewJudgeOutput
 	if err != nil {
 		return ReviewJudgeOutput{}, resp.CostUSD, err
 	}
-	out, err := UnmarshalJSONBlock[ReviewJudgeOutput](resp.Text)
+	out, err := UnmarshalJSONBlock(resp.Text, func(o ReviewJudgeOutput) bool {
+		return o.Matched != nil && o.FalsePositives != nil // the score rests on both
+	})
 	if err != nil {
 		return ReviewJudgeOutput{}, resp.CostUSD, fmt.Errorf("parse judge json: %w (raw: %s)", err, resp.Text)
 	}
@@ -294,6 +297,27 @@ type VisualOutput struct {
 	Defects []string `json:"defects,omitempty"`
 }
 
+// readVisual reads a visual candidate's JSON. A defect given as anything but text is kept as its JSON.
+func readVisual(report string) (VisualOutput, error) {
+	type output struct {
+		Verdict string           `json:"verdict"`
+		Defects []jsontext.Value `json:"defects"`
+	}
+	raw, err := UnmarshalJSONBlock(report, func(o output) bool { return o.Verdict != "" })
+	if err != nil {
+		return VisualOutput{}, err
+	}
+	out := VisualOutput{Verdict: raw.Verdict}
+	for _, d := range raw.Defects {
+		var text string
+		if err := json.Unmarshal(d, &text); err != nil {
+			text = string(d)
+		}
+		out.Defects = append(out.Defects, text)
+	}
+	return out, nil
+}
+
 // VisualDetails is what a visual trial's details hold: what it said and, when its verdict was right
 // and defects had to be compared, how they were graded. Trials recorded before defects were graded
 // have no grade.
@@ -316,7 +340,7 @@ func GradeVisual(ctx context.Context, c cases.Case, report string, judge Judge) 
 	if err != nil {
 		return Result{}, err
 	}
-	got, err := UnmarshalJSONBlock[VisualOutput](report)
+	got, err := readVisual(report)
 	prose := err != nil
 	if prose {
 		// Fallback to plain "verdict: match|mismatch" line.
@@ -401,12 +425,14 @@ func escapeTag(s, tag string) string {
 	return strings.ReplaceAll(s, "</"+tag+">", "&lt;/"+tag+"&gt;")
 }
 
-// UnmarshalJSONBlock decodes the last JSON object in raw that fits T, skipping any prose around it.
-func UnmarshalJSONBlock[T any](raw string) (T, error) {
+// UnmarshalJSONBlock decodes the last JSON object in raw that fits T and that complete accepts, skipping
+// any prose around it. An object fits T even without any of its fields, as one nested in a broken
+// answer does, so complete has to tell whether those that matter are there.
+func UnmarshalJSONBlock[T any](raw string, complete func(T) bool) (T, error) {
 	// Each attempt starts afresh: a failed one leaves what it had read in its target.
 	decode := func(s string) (v T, ok bool) {
 		err := json.Unmarshal([]byte(s), &v)
-		return v, err == nil
+		return v, err == nil && complete(v)
 	}
 	s := strings.TrimSpace(raw)
 	if v, ok := decode(s); ok {
