@@ -450,14 +450,11 @@ func shortSeconds(v float64) string {
 
 func finePrice(v float64) string { return fmt.Sprintf("$%.3f", v) }
 
-var caseRunTmpl = template.Must(template.New("caserun").Funcs(template.FuncMap{
-	"patch":  patchHTML,
-	"plural": plural,
-	"inc":    func(n int) int { return n + 1 },
-	"trim":   strings.TrimSpace,
+var caseRunTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("caserun").Funcs(template.FuncMap{
+	"trim": strings.TrimSpace,
 }).Parse(`{{define "trial"}}
 {{- if .InfraError}}<p class="warn">Not scored. {{.Error}}</p>
-{{- else}}<p><b>{{range $i, $p := .Outcome}}{{if $i}}, {{end}}{{if .Bad}}<span class="worse">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</b>{{with .Judge}}<br><span class="muted">Judge: {{.}}</span>{{end}}</p>
+{{- else}}<p><b>{{range $i, $p := .Outcome}}{{if $i}}, {{end}}{{if .Bad}}<span class="worse">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</b></p>{{with .Judge}}<div class="muted">{{template "long" (print "Judge: " .)}}</div>{{end}}
 {{- with .Verdict}}{{with .FalsePositives}}<details class="fold" open><summary><span class="n">False positives</span></summary><div><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}{{end}}
 {{- with .Visual}}<div><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
 {{- with trim .VerifyLog}}<details class="fold"{{if not $.Passed}} open{{end}}><summary><span class="n">Check output</span></summary><pre>{{.}}</pre></details>{{end}}
@@ -471,11 +468,11 @@ var caseRunTmpl = template.Must(template.New("caserun").Funcs(template.FuncMap{
 {{- range $i, $c := .Calls}}<details class="fold"><summary><span class="n"><span class="ord">{{inc $i}}</span><span class="tool">{{.Name}}</span> <code>{{.About}}</code></span></summary><div><h4 style="margin-top:2px">Input</h4><pre>{{.Input}}</pre><h4>Output</h4>{{if .Output}}<pre>{{.Output}}</pre>{{else}}<span class="small muted">none</span>{{end}}</div></details>{{end}}</div></details>{{end}}
 {{- end -}}
 
-<div class="facts">
-{{- if gt .Trials 1}}<div class="g small"><span>Average of {{.Trials}} trials</span><span></span><span></span></div>{{end}}
-{{- range .Facts}}<div class="g small"><span>{{.Name}}</span>{{range .Sides}}<div>{{.Value}}{{if and .Value .Note}} {{end}}{{with .Note}}<span class="muted">{{.}}</span>{{end}}</div>{{end}}</div>{{end}}</div>
-{{- range $side := .Sides}}
+{{range $side := .Sides}}
 <div class="side"><h3>{{.Name}}<a href="/runs/{{.RunID}}#case-{{.CaseID}}">Open run</a></h3>
 {{- range .Trials}}{{if .Single}}{{template "trial" .}}{{else}}<details class="fold"{{if not .Passed}} open{{end}}><summary><span class="n">Trial {{.TrialNum}} &nbsp;
 {{- if .InfraError}}<span class="warn">not scored</span>{{else if .Passed}}<span class="muted">passed</span>{{else}}<span class="worse">failed</span>{{end}} <span class="small muted">{{.Seconds}} · {{.Price}}</span></span></summary><div>{{template "trial" .}}</div></details>{{end}}{{end}}</div>
-{{- end}}`))
+{{- end}}
+<details class="fold"><summary><span class="n muted">Time, price, turns and tokens</span></summary><div class="facts">
+{{- if gt .Trials 1}}<div class="g small"><span>Average of {{.Trials}} trials</span><span></span><span></span></div>{{end}}
+{{- range .Facts}}<div class="g small"><span>{{.Name}}</span>{{range .Sides}}<div>{{.Value}}{{if and .Value .Note}} {{end}}{{with .Note}}<span class="muted">{{.}}</span>{{end}}</div>{{end}}</div>{{end}}</div></details>`))

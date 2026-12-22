@@ -34,8 +34,10 @@ type casePage struct {
 	NotRun string // the picked model, when only it has no run of the case
 	Head   *headView
 	Charts []chartView
-	Judge  string // as in historyPage, "" when no judge grades the case
-	Exact  bool   // a model's line is drawn with one of its versions
+	Trend  bool        // as in historyPage
+	Latest []latestRow // as in historyPage
+	Judge  string      // as in historyPage, "" when no judge grades the case
+	Exact  bool        // a model's line is drawn with one of its versions
 	Recent int
 	Rows   []caseRow
 }
@@ -467,7 +469,8 @@ func (p *casePage) fillCharts(runs []*caseRun, options []modelOption, picked *mo
 			}
 		}
 	}
-	p.Charts = drawSides(launches, out, "trial", 142)
+	p.Charts, p.Trend = drawSides(launches, out, "trial")
+	p.Latest = newLatest(out, "trial")
 	if p.Case.Role == _judgeRole {
 		p.Judge = _judgeNote
 	}
@@ -490,33 +493,33 @@ var caseTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("case").Func
 }).Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>flow-eval — {{.Case.ID}}</title>
-<style>` + historyCSS + caseCSS + `</style></head><body>
+<style>` + pageCSS + caseCSS + `</style></head><body>
 {{template "header" header "cases" .Kind}}
-<form class="pick" autocomplete="off"><select class="c" aria-label="Case">
-{{- range .Suites}}<optgroup label="{{.Name}}">{{range .Cases}}<option value="{{.Path}}"{{if .Selected}} selected{{end}}>{{.ID}}</option>{{end}}</optgroup>{{end}}</select>
-<select class="m" aria-label="Model and effort"><option value="">All models</option>
-{{- range .Models}}<option value="?{{.Query}}"{{if .Selected}} selected{{end}}>{{.Label}}{{if not .Ran}} (not run yet){{end}}</option>{{end}}</select></form>
-<details class="about"><summary><span class="n">{{title .Case}} &nbsp;<span class="small muted">cases/{{.Kind}}/{{.Case.Role}}/{{.Case.ID}}/</span></span></summary><div class="body">
-{{- with .Case.Description}}<p>{{.}}</p>{{end}}
-{{- with .About.Review}}<h4>Expected defects</h4>{{with .Defects}}<ul>{{range .}}<li>{{.ID}}, {{.Severity}}, <code>{{.File}}{{with .Line}}:{{.}}{{end}}</code><br>{{.Summary}}</li>{{end}}</ul>{{else}}<p>None, the diff is clean.</p>{{end}}
-<h4>Diff under review</h4>{{patch $.About.Diff}}{{end}}
-{{- if .About.Task}}<h4>Checks</h4><ul>{{range .Case.Verify}}<li><code>{{.}}</code></li>{{end}}{{with .About.HeldOut}}<li>Held-out tests: <code>{{join . ", "}}</code></li>{{end}}</ul><h4>Task</h4><pre>{{.About.Task}}</pre>{{end}}
-{{- with .About.Visual}}<div class="shots"><figure><img src="{{$.Path}}/mockup.png" alt="Mockup image"><figcaption class="small muted">Mockup</figcaption></figure><figure><img src="{{$.Path}}/capture.png" alt="Capture image"><figcaption class="small muted">Capture</figcaption></figure></div>
-<h4>Expected verdict: {{.Verdict}}</h4>{{with .Defects}}<ul>{{range .}}<li>{{.Summary}}</li>{{end}}</ul>{{end}}{{end}}</div></details>
+<form class="pick" autocomplete="off"><label>Case<select class="c" aria-label="Case">
+{{- range .Suites}}<optgroup label="{{.Name}}">{{range .Cases}}<option value="{{.Path}}"{{if .Selected}} selected{{end}}>{{.ID}}</option>{{end}}</optgroup>{{end}}</select></label>
+<label>Model<select class="m" aria-label="Model and effort"><option value="">All models</option>
+{{- range .Models}}<option value="?{{.Query}}"{{if .Selected}} selected{{end}}>{{.Label}}{{if not .Ran}} (not run yet){{end}}</option>{{end}}</select></label></form>
+<h1>{{title .Case}}</h1>
 {{- if not .Rows}}
-<div class="empty" style="margin-top:32px">{{if .NotRun}}<h2>Not run with {{.NotRun}} yet</h2><p class="muted"><a href="{{.Path}}">Show all models</a></p>
-{{- else}}<h2>Not run yet</h2><p class="muted">Results appear here after the first run.</p>{{end}}</div>
-{{- else}}
-<div class="top"><div>
-{{- with .Head}}<div><span class="big">{{.Share}}</span> &nbsp;of recent trials passing{{template "since" .}}</div>{{template "sides" .}}
-{{- else}}<div class="muted">No scored results yet</div>{{end}}</div></div>
-{{- if .Charts}}
+<p class="lead">{{if .NotRun}}Not run with {{.NotRun}} yet. <a href="{{.Path}}">Show all models</a>{{else}}Not run yet. Results appear here after the first run.{{end}}</p>
+{{- else}}<p class="lead">{{with .Head}}<b>{{.Share}} of recent trials pass.</b> {{template "since" .}}{{else}}No scored results yet.{{end}}</p>{{end}}
+<details class="about"><summary><span class="n">What the case asks for</span></summary><div class="body">
+<p class="small muted">cases/{{.Kind}}/{{.Case.Role}}/{{.Case.ID}}/</p>
+{{- with .Case.Description}}<p>{{.}}</p>{{end}}
+{{- with .About.Review}}<h2 class="minor">Expected defects</h2>{{with .Defects}}<ul>{{range .}}<li>{{.ID}}, {{.Severity}}, <code>{{.File}}{{with .Line}}:{{.}}{{end}}</code><br>{{.Summary}}</li>{{end}}</ul>{{else}}<p>None, the diff is clean.</p>{{end}}
+<h2 class="minor">Diff under review</h2>{{patch $.About.Diff}}{{end}}
+{{- if .About.Task}}<h2 class="minor">Checks</h2><ul>{{range .Case.Verify}}<li><code>{{.}}</code></li>{{end}}{{with .About.HeldOut}}<li>Held-out tests: <code>{{join . ", "}}</code></li>{{end}}</ul><h2 class="minor">Task</h2><pre>{{.About.Task}}</pre>{{end}}
+{{- with .About.Visual}}<div class="shots"><figure><img src="{{$.Path}}/mockup.png" alt="Mockup image"><figcaption class="small muted">Mockup</figcaption></figure><figure><img src="{{$.Path}}/capture.png" alt="Capture image"><figcaption class="small muted">Capture</figcaption></figure></div>
+<h2 class="minor">Expected verdict: {{.Verdict}}</h2>{{with .Defects}}<ul>{{range .}}<li>{{.Summary}}</li>{{end}}</ul>{{end}}{{end}}</div></details>
+{{- if .Rows}}
+{{- if .Trend}}
 <div id="chart" class="two">
-{{- template "charts" .Charts}}
-<div class="small muted note">Passing covers a model's last {{.Recent}} trials of this case; price and time are each run's own.{{with .Judge}} {{.}}{{end}}{{if .Exact}} A dashed line is one exact version, also counted in its model.{{end}}</div></div>
-{{- end}}
+{{- template "charts" .Charts}}</div>
+{{- else}}{{template "latest" .Latest}}{{end}}
+{{- if .Charts}}<p class="small muted">{{if not .Trend}}{{template "notrend"}} {{end}}Passing covers a model's last {{.Recent}} trials of this case; price and time are each run's own.{{with .Judge}} {{.}}{{end}}{{if and .Exact .Trend}} A dashed line is one exact version, also counted in its model.{{end}}</p>{{end}}
 <div id="tip"></div>
-<div class="g cols"><span>Runs</span>{{range .Sides}}<span>{{.}}</span>{{end}}</div>
+<h2>Runs</h2>
+<div class="g cols"><span>Newest first</span>{{range .Sides}}<span>{{.}}</span>{{end}}</div>
 {{- range .Rows}}
 <details class="run" id="{{.ID}}" data-details="{{.Details}}"><summary class="g"><span class="n"><b>{{.When}}</b> &nbsp;<span class="muted">{{.Model}}</span></span>{{range .Results}}{{template "result" .}}{{end}}</summary><div class="load"></div></details>
 {{- end}}
@@ -525,22 +528,14 @@ var caseTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("case").Func
 </body></html>`))
 
 const caseCSS = `
-.pick{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start;margin-top:28px}
-.pick select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:5px 8px;max-width:100%}
-.pick select:hover{border-color:var(--muted)}.pick select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}.pick .c{font-weight:600}
-.about{margin-top:10px}.about>summary{padding:5px 8px;margin-left:-8px}.about .body{padding:6px 0 4px 17px;max-width:760px}
-.body p{margin:0 0 8px}.body h4,.side h4{font-size:12px;font-weight:600;margin:12px 0 2px}.body ul,.side ul{margin:0;padding-left:18px}
+.pick .c{font-weight:600}.pick+h1{margin-top:24px}
+.about{margin-top:12px}.about>summary{padding:6px 8px;margin-left:-8px}.about .body{padding-left:17px}
 .shots{display:flex;gap:16px;flex-wrap:wrap}.shots figure{margin:0}.shots img{display:block;width:360px;max-width:100%;border:1px solid var(--border)}
-.about+.top{margin-top:16px}
-.facts .g{padding:3px 8px}.facts .g>:first-child{padding-left:16px;color:var(--muted)}.facts{padding-bottom:4px}
-.side{margin:10px 8px 0 16px;padding-top:10px;border-top:1px solid var(--border)}.side h3{font-size:14px;margin:0}.side h3 a{font-size:12px;font-weight:400;margin-left:10px}
-.side p{margin:2px 0 6px;max-width:760px}.fold>summary{padding:4px 0}.fold>div,.fold>pre{margin:2px 0 8px 17px}.fold li{margin-bottom:6px}
-.fold .fold>summary{padding:2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side{margin:8px 8px 0 17px}.side+.side{margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}.side h3{margin:0}.side h3 a{font-size:13px;font-weight:400;margin-left:10px}
+.side p{margin:2px 0 6px;max-width:75ch}
+.fold .fold>summary>.n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ord{display:inline-block;min-width:22px;color:var(--muted);font-variant-numeric:tabular-nums}.tool{display:inline-block;min-width:52px;font-weight:600}
-.load:empty{display:none}.load>p{margin:4px 16px}
-@media(max-width:700px){.res{min-width:0;margin-right:10px}.h>.small{white-space:nowrap}}
-pre{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--panel);padding:10px 12px;margin:0;border-radius:6px;max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
-pre .a{color:var(--ok)}pre .d{color:var(--bad)}code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+.load:empty{display:none}.load{padding-bottom:12px}.load>p{margin:4px 16px}.load>.fold{margin:12px 0 0}
 `
 
 // caseJS follows the two selectors and loads a run's details when it is first opened.

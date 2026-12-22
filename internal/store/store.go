@@ -587,7 +587,7 @@ func (s *Store) History(ctx context.Context, f HistoryFilter) ([]Launch, error) 
 
 	tRows, err := s.db.QueryContext(ctx, `
 		SELECT t.run_id, t.case_id, t.trial_num, t.passed, t.score, t.cost_usd, t.wall_ms, t.infra_error, t.error, t.summary,
-			t.judge_cost_usd, t.judge_cost_unknown,`+_traceColumns+`
+			t.details_json, t.judge_cost_usd, t.judge_cost_unknown,`+_traceColumns+`
 		FROM trials t JOIN runs r ON r.id = t.run_id JOIN (`+latest+`) l ON l.launch_id = r.launch_id
 		WHERE `+selected+` AND (?4 = '' OR t.case_id = ?4)
 		ORDER BY t.run_id, t.case_id, t.trial_num`, args...)
@@ -598,7 +598,7 @@ func (s *Store) History(ctx context.Context, f HistoryFilter) ([]Launch, error) 
 	for tRows.Next() {
 		var t Trial
 		if err := tRows.Scan(append([]any{&t.RunID, &t.CaseID, &t.TrialNum, &t.Passed, &t.Score, &t.CostUSD, &t.WallMS,
-			&t.InfraError, &t.Error, &t.Summary, &t.JudgeCostUSD, &t.JudgeCostUnknown}, traceFields(&t.Trace)...)...); err != nil {
+			&t.InfraError, &t.Error, &t.Summary, &t.DetailsJSON, &t.JudgeCostUSD, &t.JudgeCostUnknown}, traceFields(&t.Trace)...)...); err != nil {
 			return nil, fmt.Errorf("history trials: %w", err)
 		}
 		if i, ok := at[t.RunID]; ok { // a run recorded between the two queries has no place yet

@@ -77,9 +77,9 @@ func TestPages_ShowWhatTheAgentDid(t *testing.T) {
 		unwant string
 	}{
 		{"/runs/new", []string{
-			"exact model claude-sonnet-5-6", "Turns 3 2 tool calls", "k=1 all trials: model 3.4s · tools 0.1s", "88.0k cached · 164 thinking tokens",
+			"exact model claude-sonnet-5-6", "Turns 3 2 tool calls", "Time of all trials model 3.4s · tools 0.1s Trials per case 1", "88.0k cached · 164 thinking tokens",
 			"3 turns · 2 tool calls · 88.0k cached · 164 thinking tokens · model 3.4s · tools 0.1s", "Tool calls (2)",
-			"c 0/1 0.0 $0.0000 0 (0/0) 3 2 0.0s",
+			"c failed 0.0 0.0s · $0.0000",
 			`1. Read 0.04s · {"file_path":"<a>.txt"} Input {"file_path":"<a>.txt"} Output the word is kiwi`,
 			`2. Bash not finished · {"command":"sleep 9"} Input {"command":"sleep 9"} Output none`,
 		}, "not recorded"},

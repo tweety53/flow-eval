@@ -70,7 +70,8 @@ type cell struct {
 	judge      store.Cost // what the judge of those trials cost
 	trials     int
 	totals     trace.Totals // all trials
-	why        string
+	why        string       // the reason for the score, or for having none, in a line
+	full       string       // the same in full
 	status     cellStatus
 	prev       *cell // previous scored result; nil when there is none
 	pastScores []string
@@ -227,15 +228,43 @@ func newCell(r store.Run, trials []store.Trial) *cell {
 	c.totals = trace.Sum(totals)
 	if scored == 0 {
 		c.sec = float64(trials[0].WallMS) / 1000
-		c.why = trials[0].Error
+		c.why, c.full = clip(trials[0].Error), trials[0].Error
 		return c
 	}
 	c.scored = true
 	c.score /= float64(scored)
 	c.sec /= float64(scored)
 	c.pass = passed*2 > scored
-	c.why = cmp.Or(worst.Summary, worst.Error)
+	c.why, c.full = reason(r.Role, *worst), cmp.Or(worst.Summary, worst.Error)
 	return c
+}
+
+// rest is the full reason, unless why holds it all.
+func (c *cell) rest() string {
+	if c.why == oneLine(c.full) {
+		return ""
+	}
+	return c.full
+}
+
+// reason says in a line why t scored as it did: what the judge counted against a review, or else the
+// start of the trial's summary.
+func reason(role string, t store.Trial) string {
+	if role == _judgeRole {
+		if v := newVerdict(t, nil); v != nil {
+			var faults []string
+			if n := len(v.Missed); n > 0 {
+				faults = append(faults, fmt.Sprintf("missed %d of %s", n, plural(n+len(v.Found), "defect")))
+			}
+			if n := len(v.FalsePositives); n > 0 {
+				faults = append(faults, plural(n, "false positive"))
+			}
+			if len(faults) > 0 {
+				return strings.Join(faults, ", ")
+			}
+		}
+	}
+	return clip(cmp.Or(t.Summary, t.Error))
 }
 
 // compare sets c's status against prev, the previous scored result or nil.

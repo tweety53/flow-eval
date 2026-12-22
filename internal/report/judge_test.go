@@ -47,8 +47,9 @@ func TestPrice_NeverRoundsToNothing(t *testing.T) {
 	}
 }
 
-// text strips the tags from page and collapses its white space.
+// text strips the styles, scripts and tags from page and collapses its white space.
 func text(page string) string {
+	page = regexp.MustCompile(`(?s)<(style|script)>.*?</(?:style|script)>`).ReplaceAllString(page, " ")
 	return strings.Join(strings.Fields(html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(page, " "))), " ")
 }
 
@@ -97,30 +98,27 @@ func TestPages_ShowTheJudge(t *testing.T) {
 		}
 	}
 	h := NewHandler(st, root)
-	if n := strings.Count(text(get(t, h, "/diff?base=first&cand=new")), "0/1 · 0.0 · $0.2500 · 0.0s ["); n != 2 {
-		t.Errorf("%d pickers show the first run's price, want 2", n)
+	if n := strings.Count(text(get(t, h, "/diff?base=first&cand=new")), "haiku low, no flow · 0/1 passed · 1 Dec 09:00"); n != 2 {
+		t.Errorf("%d pickers offer the first run, want 2", n)
 	}
 	for _, tc := range []struct {
 		path         string
 		want, unwant []string
 	}{
 		{"/runs/new", []string{
-			"$0.5000 approx PAYG, model only", "Judge Cost $0.2500 opus high · claude", "· $0.5000 · judge $0.2500 ·", "Judge verdict (opus high)",
-			"Prompt Snapshot — prompts/review.md (01234567) Review the diff",
+			"Model price $0.5000 in total", "Judge price $0.2500 opus high · claude", "The model price leaves out the judge.", "· $0.5000 · judge $0.2500 ·", "Judge verdict (opus high)", "missed 1 of 2 defects, 1 false positive",
+			"Prompt prompts/review.md (01234567) Review the diff",
 			"Found D1 rows never closed x.go:7 · critical Missed D2 error dropped y.go · important False positives claims a race Summary half of it",
 		}, []string{"not recorded"}},
 		{"/runs/gone", []string{"Found none Missed D9 False positives none"}, nil},
 		{"/runs/clean", []string{"Found no defects to find Missed none"}, nil},
-		{"/runs/impl", []string{"$0.5000 approx PAYG Tokens", "all green"}, []string{"udge"}},
+		{"/runs/impl", []string{"Model price $0.5000 in total", "all green"}, []string{"udge"}},
 		{"/history", []string{"$0.50 total judge $0.25", "$0.50 total judge not recorded"}, nil},
-		{"/runs/failed", []string{"Judge Cost not recorded opus high", "· $0.5000 · judge not recorded ·", "why it failed"}, []string{"$0.0000", "Judge verdict"}},
+		{"/runs/failed", []string{"Judge price not recorded opus high", "· $0.5000 · judge not recorded ·", "why it failed"}, []string{"$0.0000", "Judge verdict"}},
 		{"/runs/unreadable", []string{"kept summary"}, []string{"Judge verdict"}},
 		{"/diff?base=first&cand=new", []string{
-			"Est. Cost Δ +$0.2500 $0.2500 → $0.5000",
-			"Base: basic prompts/review.md (01234567)", "Candidate: basic prompts/review.md (01234567)",
-			"+$0.2500 Side-by-Side", "+$0.2500 Base:",
-			"$0.2500) 0.0 (0/1 · 0 · 0.0s · $0.5000)",
-			"Base: haiku (low) #1 FAIL · 0.0 · 0.0s · $0.2500 ·",
+			"Model price $0.2500 $0.5000 +$0.2500", "Prompt prompts/review.md (01234567) prompts/review.md (01234567)",
+			"leak same ✗ 0 0.0s · $0.2500 ✗ 0 0.0s · $0.5000",
 		}, []string{"$0.7500"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {

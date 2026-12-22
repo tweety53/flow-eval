@@ -387,10 +387,12 @@ type changeView struct{ Text, Class string }
 // openCase is a case some setup did not get perfectly.
 type openCase struct {
 	ID, Path, Why string
+	Full          string     // the reason in full, "" when Why holds it all
 	Marks         []markView // per model, both sides
 }
 
 type markView struct {
+	Setup              string // names the column where there is no table head
 	Ran, Pass, Perfect bool
 	Score              string
 }
@@ -514,13 +516,13 @@ func newOpenCase(c cases.Case, models []modelResult) (open openCase, ran, perfec
 	var worst *cell
 	for _, m := range models {
 		for side, s := range m.sides {
-			r := s[c.ID]
+			r, name := s[c.ID], m.name+" "+strings.ToLower(_sideNames[side])
 			if r == nil {
-				open.Marks = append(open.Marks, markView{})
+				open.Marks = append(open.Marks, markView{Setup: name})
 				continue
 			}
 			ran = true
-			mark := markView{Ran: true, Pass: r.pass, Score: fmt.Sprintf("%.0f", r.score)}
+			mark := markView{Setup: name, Ran: true, Pass: r.pass, Score: fmt.Sprintf("%.0f", r.score)}
 			mark.Perfect = r.pass && math.Round(r.score) >= 100
 			open.Marks = append(open.Marks, mark)
 			if mark.Perfect {
@@ -529,7 +531,8 @@ func newOpenCase(c cases.Case, models []modelResult) (open openCase, ran, perfec
 			perfect = false
 			if worst == nil || r.score < worst.score {
 				worst = r
-				open.Why = fmt.Sprintf("%s %s, score %s: %s", m.name, strings.ToLower(_sideNames[side]), mark.Score, truncate(r.why, 160))
+				open.Why = fmt.Sprintf("%s, score %s: %s", name, mark.Score, r.why)
+				open.Full = r.rest()
 			}
 		}
 	}

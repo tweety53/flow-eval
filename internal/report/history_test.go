@@ -667,13 +667,13 @@ func TestSuiteSummary_ShowsEachSideInItsColumn(t *testing.T) {
 	if err := historyTmpl.Execute(&b, page); err != nil {
 		t.Fatal(err)
 	}
-	_, summary, _ := strings.Cut(b.String(), "cases/generic/visual/</span></span>")
+	_, summary, _ := strings.Cut(b.String(), `<span class="n">visual</span>`)
 	summary, _, _ = strings.Cut(summary, "</summary>")
 	columns := regexp.MustCompile(`<[^>]*>|\s+`).ReplaceAllString(strings.ReplaceAll(summary, `<a class="open small" href="/runs/`, "|"), " ")
 	got := strings.Split(columns, "|")[1:] // drop what precedes the first link
 	for i, want := range []string{
-		`base">Open run 0/1 first run avg 3 s · $0.50 total turns and tool calls not recorded`,
-		`flow">Open run 1/1 first run avg 10 s · $1.00 total turns and tool calls not recorded`,
+		`base">Open run 0/1 first run 3 s · $0.50 per case`,
+		`flow">Open run 1/1 first run 10 s · $1.00 per case`,
 	} {
 		if len(got) != sides {
 			t.Fatalf("suite summary has %d linked columns, want %d: %q", len(got), sides, got)

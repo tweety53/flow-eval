@@ -46,13 +46,17 @@ go build -o flow-eval ./cmd/flow-eval
 
 ## Web UI
 
+Every page has the same header (Summary, History, Cases, Compare) and a title that says what the page answers. The first numbers are the ones that decide; the rest is folded and opens on a click. A dotted underline marks a shortened text that opens in full.
+
 ### Summary
 
 The front page (`/`) answers which model to use, for each role on its own. It takes each case's latest scored result per model (with its effort) and side, as health does, and counts generic and prod cases together.
 
 - **Verdict**: of the models that pass the most cases with flow, the cheapest, with its price margin over the others that pass as many. When they all tie it says that quality cannot separate them. Only models with a flow result for every case that any model has run with flow are compared; the others are named with what they miss. There is no verdict with fewer than two such models, or when models tie and not every price of theirs is recorded.
 - **Table**: a "no flow" and a "flow" row per model, cheapest with flow first: cases passed, cases better or worse than without flow, and the average model price (without the judge's) and time per case. Time and price differences are shown from 20% up, and only differences of 20% or more are coloured. Flow is compared with no flow over the cases that have a result on both sides; the row says so when that leaves some out.
-- **Cases worth opening**: the cases some model or side did not pass with a full score, with the reason for the lowest one, linked to the case's page.
+- **Cases worth opening**: the cases some model or side did not pass with a full score, with the reason for the lowest one, linked to the case's page. For a review the reason is what the judge counted against it, such as "1 false positive"; its full words open on a click.
+
+On a phone each model's rows stack, so that price and time stay on screen.
 
 One run per case is an early signal, not proof; the page says so.
 
@@ -60,22 +64,28 @@ One run per case is an early signal, not proof; the page says so.
 
 The Generic (`/history`) and Prod (`/prod`) pages show the same thing for their own cases, and are never summed:
 
-- **Health**: the share of cases passing, by each case's latest scored result per model and flow side. A partial run updates only the cases it ran. With `-k` above 1 a case passes when more than half of its scored trials pass. Every version of a model counts as that model, however it was passed: `sonnet` and `claude-sonnet-5-6` are one, `sonnet` at another effort is not. A model drops out when it has not run in the 30 days before the latest counted run, and a deleted case no longer counts.
-- **Chart**: health after each run, in total or per suite and model. A suite's tab also charts each model's price and time per case: the average of one trial of each case, by the same latest results as health.
-- **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Each side of a row shows the average time and model price per case (one trial of each scored case, without the judge's price or trials lost to an infra error). Inside an expanded run, each suite has an **Open run** link per side to that run's page (`/runs/{id}`: cases, trials, the judge's verdict, what the agent did, output, patch and log), which links back. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
+- **Health**, the page's title: the share of cases passing, by each case's latest scored result per model and flow side. A partial run updates only the cases it ran. With `-k` above 1 a case passes when more than half of its scored trials pass. Every version of a model counts as that model, however it was passed: `sonnet` and `claude-sonnet-5-6` are one, `sonnet` at another effort is not. A model drops out when it has not run in the 30 days before the latest counted run, and a deleted case no longer counts.
+- **Chart**: health after each run, in total or per suite and model. A suite's tab also charts each model's price and time per case: the average of one trial of each case, by the same latest results as health. Charts need a trend: until one line covers two different days, a role's tab lists each model's latest numbers instead, and the total shows none.
+- **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Each side of a row shows the average time and model price per case (one trial of each scored case, without the judge's price or trials lost to an infra error). Inside an expanded run, each suite has an **Open run** link per side to that run's page (`/runs/{id}`). Total prices, turns and tokens are folded under each suite and under the whole run. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
 
-**Cases** (`/cases`), linked from the header of every page, opens the first case's page; its selector reaches every case, generic and prod. A case's name in an expanded run opens that case's page.
+**Cases** (`/cases`) opens the first case's page; its selector reaches every case, generic and prod. A case's name in an expanded run opens that case's page.
 
 ### One case
 
 `/cases/{kind}/{suite}/{id}` shows one case over time. Two selectors pick the case and the model with its effort; `?model=sonnet-5.6&effort=low` in the address does the same, on `/cases` too.
 
 - **Models**: `sonnet · low` holds every sonnet run, whether it was passed as `sonnet` or as an exact id. `sonnet-5.6 · low` holds the runs with a trial that reported 5.6, passed either way, and those passed as 5.6 that reported no model. A run passed as `sonnet` that recorded no exact version counts only for `sonnet`. `agy` never reports one, so its models have no exact choice. A model that has not run the case is marked "not run yet".
-- **About**: under the title, what the case asks for and what is expected: the diff and its labelled defects, the task and its checks, or the two images and the verdict.
-- **Charts**: passing is the share of a model's last 5 scored trials on that side; price and time are each run's own average per trial. With a model picked, each exact version of it has a dashed line. Runs of a custom prompt or another flow role are listed but not charted.
-- **Runs**: each result is compared with the previous one of the same model, however it was passed. Expanding a run shows its time, price, judge price, turns, tool calls, tokens and reported model per side, averaged over its trials, then each trial's outcome, output and tool calls.
+- **What the case asks for**, folded under the title, also says what is expected: the diff and its labelled defects, the task and its checks, or the two images and the verdict.
+- **Charts**, shown as on the history page once there is a trend: passing is the share of a model's last 5 scored trials on that side; price and time are each run's own average per trial. With a model picked, each exact version of it has a dashed line. Runs of a custom prompt or another flow role are listed but not charted.
+- **Runs**: each result is compared with the previous one of the same model, however it was passed. Expanding a run shows each trial's outcome, output and tool calls, then, folded, its time, price, judge price, turns, tool calls, tokens and reported model per side, averaged over its trials.
 
-**Compare runs** (`/diff`) compares any two runs of the same case kind and role, picked from two lists. It opens on the two newest; opened from a run's page, it has that run as the candidate and waits for you to pick the base.
+### One run
+
+`/runs/{id}` says how many of the cases it tried the run passed, and how many were not scored, with its average score, time per trial and model price. Each case has a line with the reason for its score and opens to its trials: the judge's verdict, what the agent did, output, patch and log. The judge's price, tokens, turns, exact model and prompt are folded under **Details**.
+
+### Compare
+
+**Compare** (`/diff`) says whether run B, the candidate, did better or worse than run A, the baseline, and on how many cases; when it did both, the title says "Mixed" and the line below it which run scores higher on average. Its numbers cover only the cases scored in both runs. Time, price and tokens are coloured from a 20% difference, the average score from more than 2 points. Every case opens to both runs' trials and, folded, its numbers side by side; the ones that are not the same are open. It compares any two runs of the same case kind and role, picked from two lists. It opens on the two newest; opened from a run's page, it has that run as run B and waits for you to pick run A.
 
 A page shows the latest 200 launches.
 
@@ -92,7 +102,7 @@ In `--json` and the API, `cost_usd` and `total_cost_usd` are the model's cost an
 
 ### What the agent did
 
-Each trial keeps what its CLI reported while it ran, for both harnesses. The run page shows it per trial, with the list of tool calls collapsed, and in total; an expanded run on the history page shows the totals per suite and for the whole run.
+Each trial keeps what its CLI reported while it ran, for both harnesses. The run page shows it per trial, with the list of tool calls collapsed, and in total; an expanded run on the history page has the totals per suite and for the whole run, folded.
 
 - **Turns**: replies of the model, not user prompts. A subagent's own replies and tool calls are left out for `claude`; the call that started it is listed.
 - **Tool calls**: name, input, output and duration, in order. At most 4 KB of each input and output is kept, with the full size noted.

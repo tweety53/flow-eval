@@ -24,7 +24,9 @@ type historyPage struct {
 	// Head and Charts are empty while nothing is scored.
 	Head   *headView
 	Charts []chartView
-	Judge  string // says whose price the charts show; "" while they show none
+	Trend  bool        // the charts have something to show
+	Latest []latestRow // shown instead of a suite's charts
+	Judge  string      // says whose price the charts show; "" while they show none
 	Rows   []rowView
 
 	Empty *emptyView // set instead of all of the above while there is no run
@@ -96,7 +98,8 @@ type resultView struct {
 	Price       string
 	Judge       string // as in laneView
 	Drift       string
-	Why         string
+	Why         string // the reason in a line
+	Full        string // the reason in full, "" when Why holds it all
 	RunID       string
 	CaseID      string
 	Explainable bool
@@ -229,7 +232,8 @@ func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, options [
 
 	if p.Suite == "" {
 		drawn := []chartLine{total}
-		health := panel{name: "Health", w: 860, h: 210, padRight: 24, dateGap: 60, dates: true, axis: percentAxis(drawn), format: wholePercent}
+		health := panel{name: "Health", w: 560, h: 180, padRight: 24, dateGap: 60, dates: true, axis: percentAxis(drawn), format: wholePercent}
+		p.Trend = hasTrend(launches, drawn)
 		p.Charts = []chartView{{Panels: []panelView{{SVG: drawChart(launches, drawn, health)}}}}
 		return
 	}
@@ -249,7 +253,8 @@ func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, options [
 			}
 		}
 	}
-	p.Charts = drawSides(launches, drawn, "case", 136)
+	p.Charts, p.Trend = drawSides(launches, drawn, "case")
+	p.Latest = newLatest(drawn, "case")
 	p.Judge = _judgeNote
 }
 
@@ -427,7 +432,7 @@ func newResult(c *cell, caseID string) *resultView {
 		v.Earlier = "Earlier scores\n" + strings.Join(c.pastScores, "\n")
 	}
 	if v.Explainable {
-		v.Why = truncate(c.why, 160)
+		v.Why, v.Full = c.why, c.rest()
 	}
 	return v
 }
@@ -483,155 +488,64 @@ func price(v float64) string {
 	return fmt.Sprintf("$%.2f", v)
 }
 
-// headerView marks the current page in the header; Kind, when set, is the one to compare runs of.
-type headerView struct{ Page, Kind string }
-
-// _sharedTmpl holds what the summary, history and case pages share.
-var _sharedTmpl = template.Must(template.New("shared").Funcs(template.FuncMap{
-	"home":   funcMap["home"],
-	"plural": plural,
-	"abs":    func(n int) int { return max(n, -n) },
-	"header": func(page, kind string) headerView { return headerView{page, kind} },
-}).Parse(`{{define "charts"}}{{range .}}<div>{{with .Title}}<h2>{{.}}</h2>{{end}}
-{{- range .Panels}}{{with .Name}}<div class="p">{{.}}</div>{{end}}{{.SVG}}{{end}}</div>{{end}}{{end}}
-
-{{- define "since"}}{{if .Previous}} &nbsp;
-{{- if lt .Change 0}}<span class="worse">▼ {{plural (abs .Change) "point"}}</span> <span class="muted">since the previous run</span>
-{{- else if .Change}}<span class="better">▲ {{plural .Change "point"}}</span> <span class="muted">since the previous run</span>
-{{- else}}<span class="muted">no change since the previous run</span>{{end}}{{end}}{{end}}
-
-{{- define "sides"}}{{if .Flow}}<div class="line muted">Flow {{.Flow}}, no flow {{.NoFlow}}</div>{{end}}{{end}}
-
-{{- define "change"}}{{.Was}} → <b{{if not .Pass}} class="f"{{end}}>{{.Score}}</b>{{end}}
-
-{{- define "result"}}{{with .}}<div class="h"><span{{if .Earlier}} title="{{.Earlier}}"{{end}} class="res">
-{{- if eq .Status "same"}}<span role="img" aria-label="passing, unchanged">✓</span>
-{{- else if eq .Status "first"}}✓ new
-{{- else if eq .Status "worse"}}{{template "change" .}} <span class="worse" role="img" aria-label="worse">▼</span>
-{{- else if eq .Status "better"}}{{template "change" .}} <span class="better" role="img" aria-label="better">▲</span>
-{{- else if eq .Status "fail"}}<b class="f">{{.Score}}</b> <span class="worse">still failing</span>
-{{- else if eq .Status "firstfail"}}<b class="f">{{.Score}}</b> <span class="worse">failing</span>
-{{- else}}<span class="warn">not scored</span>{{end}}</span><span class="small">{{.Seconds}} · {{.Price}}</span>
-{{- with .Judge}}<div class="small judge">{{.}}</div>{{end}}
-{{- if .Drift}}<div class="small drift">{{.Drift}}</div>{{end}}
-{{- if .Explainable}}<div class="small">{{.Why}} <a href="/runs/{{.RunID}}#case-{{.CaseID}}">Open</a></div>{{end}}</div>
-{{- else}}<div class="h">not run</div>{{end}}{{end}}
-
-{{- define "header"}}<header><h1>flow-eval</h1><nav class="pages" aria-label="Pages"><a href="/"{{if eq .Page "summary"}} aria-current="page"{{end}}>Summary</a><a href="/history"{{if eq .Page "history"}} aria-current="page"{{end}}>History</a></nav><a href="/cases"{{if eq .Page "cases"}} aria-current="page"{{end}} class="small">Cases</a><a href="/diff{{with .Kind}}?kind={{.}}{{end}}" class="small">Compare runs</a></header>{{end}}`))
-
 var historyTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("history").Parse(`{{define "lane"}}{{if .Ran}}<div><span class="num">{{.Passed}}/{{.Scored}}</span>
 {{- if .Text}} <span class="muted">{{.Text}}</span>{{else}}
 {{- if .Worse}} <span class="worse">▼ {{.Worse}} worse</span>{{end}}
 {{- if .Better}} {{if .Worse}}&nbsp;{{end}}<span class="better">▲ {{.Better}} better</span>{{end}}
 {{- if .Unscored}} {{if or .Worse .Better}}&nbsp;{{end}}<span class="warn">{{.Unscored}} not scored</span>{{end}}{{end}}</div>
+{{- if .Seconds}}<div class="small muted">{{.Seconds}} · {{.PerCase}} per case{{with .Drift}} <span class="drift">{{.}}</span>{{end}}</div>{{end}}
 {{- else}}<div class="muted">–</div>{{end}}{{end}}
 
-{{- define "spend"}}{{if .Ran}}<div class="small muted">{{if .Seconds}}avg {{.Seconds}} · {{end}}{{.Price}} total{{with .Judge}}<div>{{.}}</div>{{end}}{{if .Drift}}<div class="drift">{{.Drift}}</div>{{end}}{{range .Activity}}<div>{{.}}</div>{{end}}</div>
+{{- define "spend"}}{{if .Ran}}<div class="small muted">{{.Price}} total{{with .Judge}}<div>{{.}}</div>{{end}}{{range .Activity}}<div>{{.}}</div>{{end}}</div>
 {{- else}}<div class="muted">–</div>{{end}}{{end}}
 
-{{- define "source"}}from {{.}}{{end -}}
+{{- define "source"}}from {{.}}{{end}}
+
+{{- define "of"}}{{.Kind}} {{with .Suite}}{{.}} {{end}}cases{{end -}}
 
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>flow-eval — {{.Kind}} cases</title>
-<style>` + historyCSS + `</style></head><body>
+<style>` + pageCSS + `</style></head><body>
 {{template "header" header "history" .Kind}}
-<nav class="tabs kinds" aria-label="Case set"><a href="/history"{{if eq .Kind "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq .Kind "prod"}} aria-current="page"{{end}}>Prod</a></nav>
+{{- define "kinds"}}<nav class="tabs" aria-label="Case set"><a href="/history"{{if eq . "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq . "prod"}} aria-current="page"{{end}}>Prod</a></nav>{{end}}
 {{- with .Empty}}
-<div class="empty">
-{{- if .Count}}<h2>{{plural .Count (printf "%s case" $.Kind)}}, not run yet</h2><p class="muted">Health and runs appear here after the first run.</p>
+{{- if .Count}}<h1>{{plural .Count (printf "%s case" $.Kind)}}, not run yet</h1><p class="lead">Health and runs appear here after the first run.</p>{{template "kinds" $.Kind}}
 {{- range .Suites}}{{$suite := .Name}}
-<h3>{{.Name}} &nbsp;<span class="small muted" style="font-weight:400">cases/{{$.Kind}}/{{.Name}}/</span></h3>
-<ul>{{range .Cases}}<li>{{.ID}}{{with .Source.Repo}} <span class="muted small">{{template "source" .}}</span>{{end}}</li>{{end}}</ul>
+<h2>{{.Name}} <span class="small muted">cases/{{$.Kind}}/{{.Name}}/</span></h2>
+<ul class="plainlist">{{range .Cases}}<li>{{.ID}}{{with .Source.Repo}} <span class="muted small">{{template "source" .}}</span>{{end}}</li>{{end}}</ul>
 {{- end}}
-{{- else if eq $.Kind "prod"}}<h2>No prod cases yet</h2><p class="muted">Cases you add from flow runs are saved in cases/prod/ and appear here. They never count towards generic health.</p>
-{{- else}}<h2>No generic cases yet</h2><p class="muted">Cases saved in cases/generic/ appear here.</p>{{end}}
-</div>
+{{- else if eq $.Kind "prod"}}<h1>No prod cases yet</h1><p class="lead">Cases you add from flow runs are saved in cases/prod/ and appear here. They never count towards generic health.</p>{{template "kinds" $.Kind}}
+{{- else}}<h1>No generic cases yet</h1><p class="lead">Cases saved in cases/generic/ appear here.</p>{{template "kinds" $.Kind}}{{end}}
 {{- else}}
-<div class="top"><div>
-{{- with .Head}}<div><span class="big">{{.Share}}</span> &nbsp;{{if $.Suite}}{{$.Kind}} {{$.Suite}} cases{{else}}of {{$.Kind}} cases{{end}} passing{{template "since" .}}</div>{{template "sides" .}}
-{{- else}}<div class="muted">No scored {{$.Kind}} {{with $.Suite}}{{.}} {{end}}results yet</div>{{end}}</div>
-<nav class="tabs" aria-label="Chart"><a href="{{home .Kind}}"{{if not .Suite}} aria-current="true"{{end}}>Total</a>
+{{- with .Head}}<h1>{{.Share}} of {{template "of" $}} pass</h1><p class="lead">{{template "since" .}}</p>
+{{- else}}<h1>No scored {{template "of" .}} yet</h1>{{end}}
+<div class="bar">{{template "kinds" .Kind}}
+<nav class="tabs" aria-label="Role"><a href="{{home .Kind}}"{{if not .Suite}} aria-current="true"{{end}}>All roles</a>
 {{- range .Suites}}<a href="{{home $.Kind}}?suite={{.}}"{{if eq . $.Suite}} aria-current="true"{{end}}>{{.}}</a>{{end}}</nav></div>
-{{- if .Charts}}
-<div id="chart"{{if .Suite}} class="two"{{end}}>
-{{- template "charts" .Charts}}
-<div class="small muted note">Counts the latest result of each case{{if not .Suite}}, per model, with and without flow{{end}}. A partial run updates only the cases it ran.{{with .Judge}} {{.}}{{end}}</div></div>
+{{- if .Trend}}
+<div id="chart" class="{{if .Suite}}two{{else}}one{{end}}">
+{{- template "charts" .Charts}}</div>
+{{- else}}{{template "latest" .Latest}}{{end}}
+{{- if .Charts}}<p class="small muted">{{if not .Trend}}{{if .Suite}}{{template "notrend"}}{{else}}The chart appears once there are scored runs on two different days.{{end}} {{end}}Passing counts the latest result of each case{{if not .Suite}}, per model, with and without flow{{end}}. A partial run updates only the cases it ran.{{with .Judge}} {{.}}{{end}}</p>{{end}}
 <div id="tip"></div>
-{{- end}}
-<div class="g cols"><span>Runs</span>{{range .Sides}}<span>{{.}}</span>{{end}}</div>
+<h2>Runs</h2>
+<div class="g cols"><span>Newest first</span>{{range .Sides}}<span>{{.}}: cases passed</span>{{end}}</div>
 {{- range .Rows}}
-<details class="run" id="{{.ID}}"><summary class="g"><span class="n"><b>{{.When}}</b> &nbsp;<span class="muted">{{.Model}}{{with .Note}}, {{.}}{{end}}</span></span>{{range .Lanes}}<div>{{template "lane" .}}
-{{- if .Seconds}}<div class="small muted">{{.Seconds}} · {{.PerCase}} per case{{with .Drift}} <span class="drift">{{.}}</span>{{end}}</div>{{end}}</div>{{end}}</summary><div class="in">
+<details class="run" id="{{.ID}}"><summary class="g"><span class="n"><b>{{.When}}</b> &nbsp;<span class="muted">{{.Model}}{{with .Note}}, {{.}}{{end}}</span></span>{{range .Lanes}}<div>{{template "lane" .}}</div>{{end}}</summary><div class="in">
 {{- range $suite := .Suites}}
-<details{{if .Open}} open{{end}}><summary class="g"><span class="n">{{.Name}} &nbsp;<span class="small muted">cases/{{$.Kind}}/{{.Name}}/</span></span>
-{{- range $side, $lane := .Lanes}}<div>{{with index $suite.Runs $side}}<a class="open small" href="/runs/{{.}}">Open run</a>{{end}}{{template "lane" $lane}}{{if $lane.Ran}}{{template "spend" $lane}}{{end}}</div>{{end}}</summary><div class="case">
+<details{{if .Open}} open{{end}}><summary class="g"><span class="n">{{.Name}}</span>
+{{- range $side, $lane := .Lanes}}<div>{{with index $suite.Runs $side}}<a class="open small" href="/runs/{{.}}">Open run</a>{{end}}{{template "lane" $lane}}</div>{{end}}</summary><div class="case">
 {{- range .Cases}}
 <div class="g"><span class="name">{{if .Path}}<a href="{{.Path}}">{{.ID}}</a>{{else}}{{.ID}}{{end}}{{with .Repo}}<div class="small muted">{{template "source" .}}</div>{{end}}</span>{{range .Results}}{{template "result" .}}{{end}}</div>
-{{- end}}</div></details>
 {{- end}}
-<div class="g"><span class="plain muted">Whole run</span>{{range .Lanes}}{{template "spend" .}}{{end}}</div>
+<details class="fold"><summary><span class="n muted">Total price, turns and tokens</span></summary><div class="g"><span class="small muted">cases/{{$.Kind}}/{{.Name}}/</span>{{range .Lanes}}{{template "spend" .}}{{end}}</div></details></div></details>
+{{- end}}
+<details class="fold whole"><summary><span class="n muted">Whole run: total price, turns and tokens</span></summary><div class="g"><span></span>{{range .Lanes}}{{template "spend" .}}{{end}}</div></details>
 {{- if .Compare}}
-<div class="g small"><span class="plain"><a href="/diff?kind={{$.Kind}}&launch={{.ID}}">Compare flow with no flow</a></span><span></span><span></span></div>
+<p class="after"><a href="/diff?kind={{$.Kind}}&launch={{.ID}}">Compare flow with no flow</a></p>
 {{- end}}</div></details>
 {{- end}}
 <script>` + historyJS + `</script>
 {{- end}}
 </body></html>`))
-
-const historyCSS = `
-:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--border:#e5e7eb;--panel:#f9fafb;--bad:#b91c1c;--ok:#047857;--warn:#92400e;--accent:#2563eb;--m0:#2563eb;--m1:#c2410c;--m2:#0f766e}
-@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--fg:#f3f4f6;--muted:#9ca3af;--border:#262a33;--panel:#171a21;--bad:#f87171;--ok:#34d399;--warn:#fbbf24;--accent:#60a5fa;--m0:#60a5fa;--m1:#fb923c;--m2:#2dd4bf}}
-*{box-sizing:border-box}
-body{margin:0 auto;max-width:900px;padding:24px 20px 60px;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
-header{display:flex;justify-content:space-between;align-items:baseline;gap:18px}h1{font-size:16px;margin:0}
-.pages{display:flex;gap:18px;margin-right:auto;margin-left:28px}.pages a{color:var(--muted)}header a[aria-current]{color:var(--fg);font-weight:600}
-.empty{margin-top:56px;max-width:560px}.empty h2{font-size:20px;margin:0 0 6px}.empty h3{font-size:13px;margin:18px 0 2px}.empty p{margin:0}.empty li{overflow-wrap:anywhere}.empty ul{margin:0;padding:0;list-style:none}
-.muted{color:var(--muted)}.small{font-size:12px}.worse{color:var(--bad)}.better{color:var(--ok)}.warn{color:var(--warn)}
-.top{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-top:28px;min-height:76px}
-.big{font-size:44px;font-weight:650;line-height:1;letter-spacing:-.02em}.top .line{margin-top:8px}
-.tabs{display:flex;gap:18px}.kinds{margin-top:24px}.tabs a{color:var(--muted);padding:2px 0;border-bottom:2px solid transparent}
-.tabs a:hover{text-decoration:none;color:var(--fg)}.tabs a[aria-current]{color:var(--fg);font-weight:600;border-color:var(--fg)}
-#chart{display:grid;gap:28px;margin-top:14px}#chart.two{grid-template-columns:1fr 1fr}#chart .note{grid-column:1/-1;margin-top:-6px}
-#chart .p{font-size:12px;color:var(--muted);margin:10px 0 0}#chart h2+.p{margin-top:0}
-#chart h2{font-size:13px;margin:0 0 2px}svg{display:block;width:100%;height:auto;overflow:visible}
-svg text{fill:var(--muted);font-size:11px}svg .end{fill:var(--fg);font-weight:600}
-svg .grid{stroke:var(--border)}svg a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
-#tip{position:fixed;pointer-events:none;background:var(--fg);color:var(--bg);font-size:12px;padding:6px 9px;border-radius:6px;max-width:280px;white-space:pre-line;display:none;z-index:2}
-.g{display:grid;grid-template-columns:minmax(0,1fr) 220px 220px;gap:0 16px;align-items:baseline;padding:11px 8px;font-variant-numeric:tabular-nums}
-.cols{margin-top:36px;padding-bottom:6px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)}
-summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}summary:hover{background:var(--panel)}
-summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.n::before{content:"";display:inline-block;width:6px;height:6px;margin:0 9px 2px 1px;border:solid var(--muted);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}details[open]>summary>.n::before{transform:rotate(135deg)}
-.run{border-bottom:1px solid var(--border)}.run[open]{padding-bottom:12px}
-.open{float:right;margin-left:8px}
-.num{font-weight:600;display:inline-block;min-width:46px}
-.in .g{padding:6px 8px}.in summary .n,.in .plain{padding-left:16px}.case .g{padding:5px 8px}.case .name{padding-left:48px;overflow-wrap:anywhere}
-.res{display:inline-block;min-width:108px}.drift{color:var(--fg);font-weight:600}.h .drift,.h .judge{margin-left:108px}.h{color:var(--muted)}.h b{color:var(--fg);font-weight:600}.h b.f{color:var(--bad)}
-@media(max-width:700px){.g{grid-template-columns:1fr 1fr}.g>:first-child{grid-column:1/-1}.cols>:first-child{display:none}#chart.two{grid-template-columns:1fr}.h .drift,.h .judge{margin-left:0}}
-`
-
-const historyJS = `
-const tip = document.getElementById('tip');
-document.addEventListener('click', e => {
-  const a = e.target.closest('a[data-run]');
-  if (!a) return;
-  e.preventDefault();
-  const row = document.getElementById(a.dataset.run);
-  row.open = true;
-  row.scrollIntoView({block: 'center'});
-});
-const show = e => {
-  if (!tip) return;
-  const a = e.target.closest && e.target.closest('[data-tip]');
-  tip.style.display = a ? 'block' : 'none';
-  if (!a) return;
-  tip.textContent = a.dataset.tip;
-  const box = a.getBoundingClientRect();
-  tip.style.left = Math.min(box.left + 18, innerWidth - 290) + 'px';
-  tip.style.top = box.bottom + 4 + 'px';
-};
-document.addEventListener('mouseover', show);
-document.addEventListener('focusin', show);
-`

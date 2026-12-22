@@ -47,7 +47,7 @@ func TestReportFormattingAndWebHandler(t *testing.T) {
 	}{
 		{"/history", "22 Dec 10:01"},
 		{"/runs/r2", "all green"},
-		{"/diff?base=r1&cand=r2", "improved"},
+		{"/diff?base=r1&cand=r2", "Run B did better"},
 		{"/api/runs", `"r2"`},
 		{"/api/diff?base=r1&cand=r2", `"verdict": "improved"`},
 	} {

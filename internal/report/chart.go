@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The panels drawn for each side, from top to bottom.
@@ -76,10 +77,48 @@ func (l chartLine) styled(i int) chartLine {
 	return l
 }
 
-// drawSides draws a column of panels per side. Both sides share each metric's axis. Prices and times
-// are per unit, a case or a trial.
-func drawSides(launches []*launch, lines sideLines, unit string, padRight float64) []chartView {
-	var out []chartView
+// hasTrend tells whether a line covers more than one day. Anything less is told better by numbers.
+func hasTrend(launches []*launch, lines []chartLine) bool {
+	day := func(p chartPoint) string { return launches[p.launch].when.Format(time.DateOnly) }
+	return slices.ContainsFunc(lines, func(l chartLine) bool {
+		return len(l.points) > 0 && day(l.points[0]) != day(l.points[len(l.points)-1])
+	})
+}
+
+// latestRow is a model's latest numbers on each side, for when there is no trend to draw.
+type latestRow struct {
+	Model string
+	Sides [sides]*latestCell // nil when the side did not run
+}
+
+type latestCell struct{ Passing, Spend string }
+
+// newLatest reads the last point of every line. Prices and times are per unit, a case or a trial.
+func newLatest(lines sideLines, unit string) []latestRow {
+	var out []latestRow
+	for side := range sides {
+		for i, l := range lines[side][passing] {
+			last := func(m int) float64 {
+				points := lines[side][m][i].points
+				return points[len(points)-1].value
+			}
+			at := slices.IndexFunc(out, func(r latestRow) bool { return r.Model == l.name })
+			if at < 0 {
+				at = len(out)
+				out = append(out, latestRow{Model: l.name})
+			}
+			out[at].Sides[side] = &latestCell{
+				Passing: wholePercent(last(passing)),
+				Spend:   seconds(last(timing)) + " · " + casePrice(last(pricing)) + " per " + unit,
+			}
+		}
+	}
+	return out
+}
+
+// drawSides draws a column of panels per side, and tells whether they show a trend. Both sides share
+// each metric's axis. Prices and times are per unit, a case or a trial.
+func drawSides(launches []*launch, lines sideLines, unit string) (out []chartView, trend bool) {
 	for side := range sides {
 		view := chartView{Title: _sideNames[side]}
 		for m, p := range _panels {
@@ -95,12 +134,13 @@ func drawSides(launches []*launch, lines sideLines, unit string, padRight float6
 			if m != passing {
 				p.name += " per " + unit
 			}
-			p.w, p.padRight, p.dateGap = 416, padRight, 48
+			p.w, p.padRight, p.dateGap = 416, 166, 48
+			trend = trend || hasTrend(launches, lines[side][m])
 			view.Panels = append(view.Panels, panelView{Name: p.name, SVG: drawChart(launches, lines[side][m], p)})
 		}
 		out = append(out, view)
 	}
-	return out
+	return out, trend
 }
 
 // percentAxis starts below the lowest value drawn.
@@ -216,7 +256,7 @@ func drawEndLabels(b *strings.Builder, lines []chartLine, p panel, lowest float6
 		fmt.Fprintf(b, `%s<text class="end" x="%g" y="%.1f">%s</text>`,
 			drawMark(l.line, x, l.y), x+10, l.y+4, html.EscapeString(p.format(l.last)))
 		if p.names {
-			fmt.Fprintf(b, `<text x="%g" y="%.1f">%s</text>`, x+46, l.y+4, html.EscapeString(truncate(l.line.name, 15)))
+			fmt.Fprintf(b, `<text x="%g" y="%.1f">%s</text>`, x+46, l.y+4, html.EscapeString(truncate(l.line.name, 18)))
 		}
 	}
 }

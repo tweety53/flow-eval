@@ -50,43 +50,10 @@ func judgeName(r store.Run) string {
 
 func money(v float64) string { return fmt.Sprintf("$%.4f", v) }
 
-// runPage is the run detail page's data.
-type runPage struct {
-	store.RunDetail
-	Trials        []trialView // shadows the stored ones
-	Judged        bool
-	ReportedModel string
-}
-
-type trialView struct {
-	store.Trial
-	Verdict *verdictView // nil when no judge graded the trial
-}
-
 // verdictView is a judge's verdict on one review.
 type verdictView struct {
 	Found, Missed  []cases.ReviewDefect
 	FalsePositives []string
-}
-
-// newRunPage prepares d for display. Defects are named from the case's current labels.
-func newRunPage(d store.RunDetail, casesRoot string) runPage {
-	page := runPage{
-		RunDetail: d, Judged: d.Summary.Role == _judgeRole,
-		ReportedModel: reportedModel(d.Summary.Harness, d.Trials),
-	}
-	labels := map[caseKey]cases.ReviewDefect{} // by case and defect id
-	if page.Judged {
-		labels = loadDefects(casesRoot, d.Summary.CaseKind)
-	}
-	for _, t := range d.Trials {
-		view := trialView{Trial: t}
-		if page.Judged {
-			view.Verdict = newVerdict(t, labels)
-		}
-		page.Trials = append(page.Trials, view)
-	}
-	return page
 }
 
 // loadDefects reads the labelled defects of a kind's review cases. What cannot be read is left out,
