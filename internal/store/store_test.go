@@ -241,6 +241,20 @@ func TestOpen_CreatesOnceWhenOpenedConcurrently(t *testing.T) {
 				t.Error(err)
 			}
 		}
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mode string
+		if err := st.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+			t.Errorf("journal mode = %q, %v, want wal", mode, err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if left, err := os.ReadDir(filepath.Dir(path)); err != nil || len(left) != 1 {
+			t.Errorf("files left = %v, %v, want the database alone", left, err)
+		}
 	}
 }
 
@@ -248,6 +262,7 @@ func TestOpen_RefusesADatabaseOfAnotherSchema(t *testing.T) {
 	for name, ddl := range map[string]string{
 		"another version": `CREATE TABLE runs (id TEXT PRIMARY KEY); PRAGMA user_version = 4;`,
 		"no version":      `CREATE TABLE notes (id TEXT PRIMARY KEY);`,
+		"a version alone": `PRAGMA user_version = 4;`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "eval.db")
@@ -347,6 +362,33 @@ func TestReportedModels_ListsEachOnceInOrderOfItsFirstRun(t *testing.T) {
 	}
 	if want := []ReportedModel{{"agy", "zeta", "low", ""}, {"agy", "alpha", "low", ""}, {"agy", "mid", "low", ""}}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestDiffRuns_ComparesTheModelsCostOverSharedCases(t *testing.T) {
+	st := openTemp(t)
+	seedRuns(t, st, []Run{{ID: "a", Role: "review"}, {ID: "b", Role: "review"}}, "only-a", "only-b")
+	for _, tr := range []Trial{
+		{RunID: "a", CaseID: "c1", CostUSD: 1, Cost: Cost{JudgeCostUSD: 8}}, {RunID: "b", CaseID: "c1", CostUSD: 1.5},
+		{RunID: "a", CaseID: "c2", CostUSD: 2}, {RunID: "b", CaseID: "c2", CostUSD: 1.75, Cost: Cost{JudgeCostUSD: 4}},
+		{RunID: "b", CaseID: "only-b", CostUSD: 16},
+	} {
+		tr.TrialNum, tr.Passed, tr.Score = 1, true, 100
+		if err := st.RecordTrial(t.Context(), tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := st.DiffRuns(t.Context(), "a", "b", DefaultDiffMargin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.CostDeltaUSD != 0.25 {
+		t.Errorf("run delta = %v, want 0.25", d.CostDeltaUSD)
+	}
+	for i, want := range [][3]float64{{1, 1.5, 0.5}, {2, 1.75, -0.25}} {
+		if c := d.Cases[i]; [3]float64{c.BaseCostUSD, c.CandCostUSD, c.CostDeltaUSD} != want {
+			t.Errorf("%s costs %v, %v, delta %v, want %v", c.CaseID, c.BaseCostUSD, c.CandCostUSD, c.CostDeltaUSD, want)
+		}
 	}
 }
 

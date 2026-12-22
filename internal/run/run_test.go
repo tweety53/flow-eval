@@ -3,8 +3,10 @@ package run
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +53,7 @@ func TestExecuteVisualEndToEnd(t *testing.T) {
 		Harness:    fakeHarness{text: `{"verdict":"match","defects":[]}`},
 		Model:      "test-model",
 		Effort:     "low",
+		PromptName: "prompts/visual.md",
 		PromptText: prompt,
 		K:          2,
 		Parallel:   2,
@@ -66,6 +69,11 @@ func TestExecuteVisualEndToEnd(t *testing.T) {
 	}
 	if detail.Summary.Passes != 2 || detail.Summary.MeanScore != 100 || detail.Summary.FlowRole != "visual-verify" || detail.Summary.PromptText == "" {
 		t.Fatalf("unexpected summary: %+v", detail.Summary)
+	}
+
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(prompt)))
+	if s := detail.Summary; s.PromptName != "prompts/visual.md" || s.PromptText != prompt || s.PromptHash != hash {
+		t.Errorf("prompt = %q %q %q, want it stored as given with its hash", s.PromptName, s.PromptText, s.PromptHash)
 	}
 
 	// Cancelled context must stop scheduling and return context.Canceled.
@@ -307,6 +315,28 @@ func TestExecute_KeepsTheJudgesPriceApart(t *testing.T) {
 				t.Errorf("judge = %q %q %q", s.JudgeHarness, s.JudgeModel, s.JudgeEffort)
 			}
 		})
+	}
+}
+
+func TestLaunch_RefusesAnEmptyPromptBeforeAnyTrial(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := cancellingHarness{calls: new(atomic.Int64)}
+	cfg := Config{
+		Role: "visual", Harness: h, Model: "m", Effort: "low", PromptName: "x.md", PromptText: "p", Store: st,
+		Cases: []cases.Case{visualCase(t, "c1")},
+	}
+	empty := cfg
+	empty.PromptText = " \n"
+	if _, err := Launch(t.Context(), []Config{cfg, empty}); err == nil || !strings.Contains(err.Error(), "prompt x.md is empty") {
+		t.Errorf("err = %v, want the empty prompt named", err)
+	}
+	runs, err := st.ListRuns(t.Context(), store.RunFilter{})
+	if err != nil || len(runs) != 0 || h.calls.Load() != 0 {
+		t.Errorf("%d runs recorded and %d trials run, %v, want none", len(runs), h.calls.Load(), err)
 	}
 }
 

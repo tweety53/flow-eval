@@ -110,6 +110,9 @@ func prepare(cfg Config, launchID string, started time.Time, n int) (*prepared, 
 		return nil, fmt.Errorf("no cases selected for role %s", cfg.Role)
 	}
 
+	if strings.TrimSpace(cfg.PromptText) == "" {
+		return nil, fmt.Errorf("prompt %s is empty", cfg.PromptName)
+	}
 	tmpl, err := template.New("prompt").Parse(cfg.PromptText)
 	if err != nil {
 		return nil, fmt.Errorf("parse prompt template %s: %w", cfg.PromptName, err)

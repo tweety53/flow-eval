@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -84,9 +85,7 @@ CREATE TABLE tool_calls (
 	PRIMARY KEY (trial_id, seq)
 );
 
-CREATE INDEX idx_runs_role_started ON runs(role, started_at DESC);
 CREATE INDEX idx_runs_kind_launch ON runs(case_kind, launch_id, started_at);
-CREATE INDEX idx_trials_run_case ON trials(run_id, case_id, trial_num);
 CREATE INDEX idx_trials_reported ON trials(run_id, reported_model); -- lets ReportedModels skip the trials' output
 `
 
@@ -306,70 +305,99 @@ type RunDiff struct {
 	OnlyInCand    []string   `json:"only_in_cand,omitempty"`
 }
 
+// _schemaVersion is the user_version of a database made by schema. Raise it with any change to schema.
+const _schemaVersion = 5
+
 // Open opens the SQLite database at path, creating it when there is none. A database that this schema
 // did not make is left as it is and refused with ErrSchema.
 func Open(path string) (*Store, error) {
-	if path != ":memory:" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return nil, fmt.Errorf("create db dir: %w", err)
-		}
-	}
-	// A transaction takes the write lock at once: create must hold it before it reads.
-	db, err := sql.Open("sqlite", path+"?_txlock=immediate")
+	st, err := open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
-	db.SetMaxOpenConns(1) // SQLite serializes writers; one pooled connection avoids SQLITE_BUSY.
-	if err := prepare(db); err != nil {
+	return st, nil
+}
+
+func open(path string) (*Store, error) {
+	if path != ":memory:" {
+		if err := createFile(path); err != nil {
+			return nil, fmt.Errorf("create: %w", err)
+		}
+	}
+	db, err := connect(path)
+	if err != nil {
+		return nil, err
+	}
+	if path == ":memory:" {
+		err = applySchema(db)
+	} else {
+		err = checkSchema(db)
+	}
+	if err != nil {
 		db.Close()
-		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
+		return nil, err
 	}
 	return &Store{db: db}, nil
 }
 
-// _schemaVersion is the user_version of a database made by schema. Raise it with any change to schema.
-const _schemaVersion = 5
-
-func prepare(db *sql.DB) error {
-	// The timeout comes first, so that what follows waits for a process holding the lock.
+func connect(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // SQLite serializes writers; one pooled connection avoids SQLITE_BUSY.
 	if _, err := db.Exec(`PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// createFile makes the database unless path exists. It is built in a directory of its own and linked
+// into place once whole, so that no other process ever sees it without its schema or outside WAL mode,
+// which cannot be set while another one has the file open.
+func createFile(path string) error {
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	parent := filepath.Dir(path)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(parent, ".new-db-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	built := filepath.Join(dir, "eval.db")
+	db, err := connect(built)
+	if err != nil {
+		return err
+	}
+	err = applySchema(db)
+	if err := errors.Join(err, db.Close()); err != nil { // closing moves the write-ahead log into the file
+		return err
+	}
+	if err := os.Link(built, path); err != nil && !errors.Is(err, fs.ErrExist) { // another process may be first
+		return err
+	}
+	return nil
+}
+
+func applySchema(db *sql.DB) error {
+	_, err := db.Exec(`PRAGMA journal_mode=WAL;` + schema + fmt.Sprintf(`PRAGMA user_version = %d;`, _schemaVersion))
+	return err
+}
+
+func checkSchema(db *sql.DB) error {
 	var version int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version == _schemaVersion {
-		return nil
-	}
-	return create(db)
-}
-
-// create applies schema to an empty database, unless another process did so first.
-func create(db *sql.DB) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() // no-op after Commit
-	var version, objects int
-	if err := tx.QueryRow(`SELECT user_version, (SELECT COUNT(*) FROM sqlite_master) FROM pragma_user_version`).Scan(&version, &objects); err != nil {
-		return err
-	}
-	if version == _schemaVersion {
-		return nil
-	}
-	if version != 0 || objects > 0 {
+	if version != _schemaVersion {
 		return ErrSchema
 	}
-	if _, err := tx.Exec(schema + fmt.Sprintf(`PRAGMA user_version = %d;`, _schemaVersion)); err != nil {
-		return fmt.Errorf("apply schema: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	_, err = db.Exec(`PRAGMA journal_mode=WAL`) // kept in the file, so only its creator sets it
-	return err
+	return nil
 }
 
 // Close closes the underlying SQLite connection.

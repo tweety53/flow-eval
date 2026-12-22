@@ -89,6 +89,7 @@ func TestPages_ShowTheJudge(t *testing.T) {
 		{store.Run{ID: "impl", Role: "impl"}, store.Trial{CaseID: "i", CostUSD: 0.5, Summary: "all green"}},
 	} {
 		r.run.Harness, r.run.Model, r.run.Effort, r.run.K, r.run.StartedAt = "claude", "haiku", "low", 1, _day.AddDate(0, 0, i)
+		r.run.PromptHash, r.run.PromptText = "0123456789", "Review the diff"
 		r.trial.RunID, r.trial.TrialNum = r.run.ID, 1
 		createRun(t, st, r.run)
 		if err := st.RecordTrial(t.Context(), r.trial); err != nil {
@@ -96,12 +97,16 @@ func TestPages_ShowTheJudge(t *testing.T) {
 		}
 	}
 	h := NewHandler(st, root)
+	if n := strings.Count(text(get(t, h, "/diff?base=first&cand=new")), "0/1 · 0.0 · $0.2500 · 0.0s ["); n != 2 {
+		t.Errorf("%d pickers show the first run's price, want 2", n)
+	}
 	for _, tc := range []struct {
 		path         string
 		want, unwant []string
 	}{
 		{"/runs/new", []string{
 			"$0.5000 approx PAYG, model only", "Judge Cost $0.2500 opus high · claude", "· $0.5000 · judge $0.2500 ·", "Judge verdict (opus high)",
+			"Prompt Snapshot — prompts/review.md (01234567) Review the diff",
 			"Found D1 rows never closed x.go:7 · critical Missed D2 error dropped y.go · important False positives claims a race Summary half of it",
 		}, []string{"not recorded"}},
 		{"/runs/gone", []string{"Found none Missed D9 False positives none"}, nil},
@@ -112,6 +117,8 @@ func TestPages_ShowTheJudge(t *testing.T) {
 		{"/runs/unreadable", []string{"kept summary"}, []string{"Judge verdict"}},
 		{"/diff?base=first&cand=new", []string{
 			"Est. Cost Δ +$0.2500 $0.2500 → $0.5000",
+			"Base: basic prompts/review.md (01234567)", "Candidate: basic prompts/review.md (01234567)",
+			"+$0.2500 Side-by-Side", "+$0.2500 Base:",
 			"$0.2500) 0.0 (0/1 · 0 · 0.0s · $0.5000)",
 			"Base: haiku (low) #1 FAIL · 0.0 · 0.0s · $0.2500 ·",
 		}, []string{"$0.7500"}},
@@ -186,19 +193,23 @@ func TestLoadDefects_LogsAnInvalidCase(t *testing.T) {
 	}
 }
 
-func TestTerminal_ShowsTheJudgesPriceApart(t *testing.T) {
+func TestTerminal_ShowsPrices(t *testing.T) {
 	judge := store.Cost{JudgeCostUSD: 0.25}
-	var list, show strings.Builder
+	var list, show, diff strings.Builder
 	WriteRunList(&list, []store.RunSummary{{Role: "review", TotalCostUSD: 1, Cost: judge}, {Role: "impl", TotalCostUSD: 2}})
 	WriteRunDetail(&show, store.RunDetail{
-		Summary: store.RunSummary{Role: "review", JudgeHarness: "agy", JudgeModel: "opus", JudgeEffort: "high", TotalCostUSD: 1, Cost: judge},
+		Summary: store.RunSummary{Role: "review", JudgeHarness: "agy", JudgeModel: "opus", JudgeEffort: "high", PromptName: "p.md", PromptHash: "0123456789", TotalCostUSD: 1, Cost: judge},
 		Cases:   []store.CaseSummary{{CaseID: "c", TotalCostUSD: 3, Cost: judge}},
 	})
+	WriteRunDiff(&diff, store.RunDiff{CostDeltaUSD: 1, Cases: []store.CaseDiff{{CaseID: "c", CostDeltaUSD: -3}}})
 	for _, tc := range []struct{ name, out, want string }{
 		{"list", list.String(), `\$1\.0000 +\$0\.2500 `},
 		{"list without a judge", list.String(), `\$2\.0000 +- `},
 		{"show judge", show.String(), `Judge:    opus high · agy  \|  cost \$0\.2500\n`},
 		{"show total", show.String(), `cost \$1\.0000  \|`},
+		{"show prompt", show.String(), `Prompt:   p\.md \(01234567\)\n`},
+		{"diff total", diff.String(), `cost \+\$1\.0000  \|`},
+		{"diff case", diff.String(), `-\$3\.0000\n`},
 		{"show case", show.String(), `\$3\.0000 +\$0\.2500 `},
 	} {
 		if !regexp.MustCompile(tc.want).MatchString(tc.out) {
