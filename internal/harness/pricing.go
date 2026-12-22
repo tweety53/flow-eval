@@ -11,6 +11,11 @@ type tokenRates struct {
 
 // _rates lists standard PAYG USD-per-1M-token rates used when a harness CLI does not report cost_usd.
 var _rates = []tokenRates{
+	{"claude-opus-5-6", 4.0, 0.2, 20.0},
+	{"claude-sonnet-5-6", 2.0, 0.1, 10.0},
+	{"claude-opus-5-5", 4.0, 0.2, 20.0},
+	{"claude-sonnet-5-5", 2.0, 0.1, 10.0},
+	{"claude-haiku-5-5", 0.1, 0.01, 0.5},
 	{"claude-opus", 4.0, 0.2, 20.0},
 	{"opus", 4.0, 0.2, 20.0},
 	{"claude-sonnet", 2.0, 0.1, 10.0},

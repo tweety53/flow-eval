@@ -56,4 +56,10 @@ func TestEstimateCostOrdering(t *testing.T) {
 	if !(carbon > neon && neon > hydrogen) {
 		t.Fatalf("expected carbon > neon > hydrogen, got carbon=%.2f neon=%.2f hydrogen=%.2f", carbon, neon, hydrogen)
 	}
+	if got := EstimateCost("claude-opus-5-6", 1_000_000, 1_000_000, 1_000_000); got != 24.2 {
+		t.Fatalf("claude-opus-5-6 = %.2f, want 24.20", got)
+	}
+	if got := EstimateCost("claude-sonnet-5-6", 1_000_000, 1_000_000, 1_000_000); got != 12.1 {
+		t.Fatalf("claude-sonnet-5-6 = %.2f, want 12.10", got)
+	}
 }
