@@ -1,0 +1,11 @@
+{
+  "verdict": "mismatch",
+  "defects": [
+    {"summary": "The template rows omit the set count: \"Hypertrophy · 5 exercises\" instead of \"Hypertrophy · 5 exercises · 15 sets\"."},
+    {"summary": "Each template row has an extra \"by Cara\" line that is not in the mockup."},
+    {"summary": "The footer behind \"Use\" is a grey band with a divider on top; the mockup has the button on the plain white screen."},
+    {"summary": "The \"Use\" button is narrower than in the mockup: about 25dp side margins instead of 20dp."},
+    {"summary": "The \"Pick a template\" title is larger than in the mockup: about 30sp instead of 28sp."},
+    {"summary": "The avatar and text in the \"Cara's workout\" strip sit about 4dp too far right."}
+  ]
+}

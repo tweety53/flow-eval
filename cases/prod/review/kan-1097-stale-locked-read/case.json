@@ -1,0 +1,8 @@
+{
+  "id": "kan-1097-stale-locked-read",
+  "role": "review",
+  "title": "Arrangement read before its row lock comes back stale from the locking query",
+  "description": "Two files of gymie commit e17cfdc05 (branch kan-1097-train-together), with context widened to show the repository's lockForUpdate(); the commit's other files are left out. Fixed in 31dda7e34 by refreshing the entity under the lock.",
+  "tags": ["kotlin", "hibernate", "locking", "lost-update"],
+  "source": {"repo": "gymie", "change": "KAN-1097"}
+}

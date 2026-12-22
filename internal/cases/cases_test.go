@@ -2,6 +2,7 @@ package cases
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,10 +36,15 @@ func TestLoadRepoProdCases(t *testing.T) {
 	if err != nil || len(invalid) > 0 {
 		t.Fatalf("LoadAll: err=%v invalid=%v", err, invalid)
 	}
+	byRole := map[string]int{}
 	for _, c := range valid {
+		byRole[c.Role]++
 		if c.Source.Repo == "" {
 			t.Errorf("prod case %s names no source repository", c.ID)
 		}
+	}
+	if want := map[string]int{"impl": 1, "review": 2, "visual": 2}; !maps.Equal(byRole, want) {
+		t.Errorf("prod cases by role = %v, want %v", byRole, want)
 	}
 }
 

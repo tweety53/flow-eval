@@ -1,0 +1,70 @@
+diff --git a/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioAnswers.kt b/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioAnswers.kt
+index a6fd263d0..629cbcfcd 100644
+--- a/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioAnswers.kt
++++ b/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioAnswers.kt
+@@ -4,7 +4,7 @@ import java.time.DayOfWeek
+ 
+ enum class CardioGoal { HEALTH, FITNESS, RACE }
+ 
+-enum class CardioFamily { WALK, RUN, RIDE, ROW, SWIM, ELL }
++enum class CardioFamily { WALK, RUN, RIDE, ROW, ELL }
+ 
+ /** One pickable cardio activity: its sport [family] and whether it is done [indoor]. */
+ enum class CardioChoice(
+diff --git a/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioEngine.kt b/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioEngine.kt
+index 827204709..9127577a5 100644
+--- a/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioEngine.kt
++++ b/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioEngine.kt
+@@ -30,16 +30,6 @@ fun BodyDirection.toCardioDirection(): CardioDirection =
+         BodyDirection.KEEP -> CardioDirection.KEEP
+     }
+ 
+-fun CardioActivityKind.family(): CardioFamily =
+-    when (this) {
+-        CardioActivityKind.WALKING -> CardioFamily.WALK
+-        CardioActivityKind.RUNNING -> CardioFamily.RUN
+-        CardioActivityKind.CYCLING -> CardioFamily.RIDE
+-        CardioActivityKind.ROWING -> CardioFamily.ROW
+-        CardioActivityKind.SWIMMING -> CardioFamily.SWIM
+-        CardioActivityKind.ELLIPTICAL -> CardioFamily.ELL
+-    }
+-
+ /** A session's class (AE7); `TEST` is a race plan's race day. */
+ enum class CardioClass { EASY, LONG, TEMPO, HARD, TEST }
+ 
+diff --git a/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioSessions.kt b/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioSessions.kt
+index 3f05eab84..e0ff736f6 100644
+--- a/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioSessions.kt
++++ b/src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioSessions.kt
+@@ -9,31 +9,30 @@
+ /** An activity family: its weights in Gym + cardio and Cardio only, and whether it suits a leg day. */
+ internal class ActivityTraits(
+     val wGC: Double,
+     val wC: Double,
+     val legOk: Boolean,
+ )
+ 
+ internal val ACT =
+     mapOf(
+         CardioFamily.WALK to ActivityTraits(3.0, 1.0, true),
+         CardioFamily.RUN to ActivityTraits(1.0, 1.0, false),
+         CardioFamily.RIDE to ActivityTraits(3.0, 1.0, true),
+         CardioFamily.ROW to ActivityTraits(2.0, 1.0, false),
+-        CardioFamily.SWIM to ActivityTraits(2.0, 1.0, false),
+         CardioFamily.ELL to ActivityTraits(3.0, 1.0, false),
+     )
+ 
+ internal fun legOk(a: CardioChoice?): Boolean = a != null && ACT.getValue(a.family).legOk
+ 
+ /** Class × activity → the shipped kind (AE9). */
+ internal val KIND: Map<CardioClass, Map<CardioFamily, String>> =
+     mapOf(
+         CardioClass.EASY to kinds("Brisk", "Easy", "Endurance", "Steady state", "Easy", "Steady"),
+         CardioClass.LONG to kinds("Long", "Long", "Endurance", "Steady state", "Endurance", "Steady"),
+         CardioClass.TEMPO to kinds("Hills", "Tempo", "Threshold", "Intervals", "Intervals", "Intervals"),
+         CardioClass.HARD to kinds("Hills", "Intervals", "VO2 max", "Intervals", "Intervals", "Intervals"),
+     )
+ 
+ /** In [CardioFamily] order: walk, run, ride, row, swim, elliptical. */
+ private fun kinds(vararg k: String) = CardioFamily.entries.zip(k).toMap()
+ 

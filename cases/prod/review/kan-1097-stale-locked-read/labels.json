@@ -1,0 +1,11 @@
+{
+  "defects": [
+    {
+      "id": "D1",
+      "file": "src/app/groupsession/src/main/kotlin/com/gymie/groupsession/core/services/standing/impl/StandingSessionServiceImpl.kt",
+      "line": 267,
+      "severity": "critical",
+      "summary": "load() reads the arrangement without a lock before lockForUpdate() in the same transaction, so Hibernate returns the already loaded entity with its pre-lock state: the version and stopped checks pass on stale data, concurrent edits are lost, and an arrangement stopped meanwhile is started again."
+    }
+  ]
+}

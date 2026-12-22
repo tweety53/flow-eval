@@ -1,0 +1,8 @@
+{
+  "id": "kan-1264-cardio-kinds-shift",
+  "role": "review",
+  "title": "Removing the swim family shifts a positional list of cardio kinds",
+  "description": "Three files of gymie commit 489b360cd (branch kan-1264-cardio-goals-direct-pickers), with context widened to show kinds(); the commit's other files and hunks are left out. Fixed in e42d15b59.",
+  "tags": ["kotlin", "enum", "positional-coupling"],
+  "source": {"repo": "gymie", "change": "KAN-1264"}
+}

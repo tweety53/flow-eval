@@ -58,7 +58,7 @@ The Generic (`/`, the front page) and Prod (`/prod/summary`) pages answer which 
 
 On a phone each model's rows stack, so that price and time stay on screen.
 
-One run per case is an early signal, not proof; the page says so. With a single case, as in prod today, the verdict names it as the only one instead of counting.
+One run per case is an early signal, not proof; the page says so. With a single case, as for impl in prod today, the verdict names it as the only one instead of counting.
 
 ### History
 
@@ -124,9 +124,11 @@ Cases live in `cases/generic/` (invented) and `cases/prod/` (taken from real flo
 - **review (5 cases):** `sql-injection-search`, `race-shared-map`, `partial-state-reset`, `auth-idor-bypass`, and `clean-pagination-refactor` (0-defect control case to catch false positives).
 - **visual (4 cases):** `card-exact-match`, `button-bar-exact-match` (match controls), `header-wrong-color-and-spacing`, `chip-missing-border-and-shift` (mismatch cases).
 
-### Prod (1 case)
+### Prod (5 cases)
 
-- **visual (1 case):** `kan-1290-ca5-change-days` (mismatch case).
+- **impl (1 case):** `kan-1088-load-steps-kotlin` — a Kotlin fixture graded by held-out checks and by the agent's own tests, each a plain `main()`. It needs `kotlinc` (`brew install kotlin`) and `java` on the `PATH`.
+- **review (2 cases):** `kan-1264-cardio-kinds-shift`, `kan-1097-stale-locked-read` (one critical defect each).
+- **visual (2 cases):** `kan-1290-ca5-change-days`, `kan-1294-fv14-pick-template` (mismatch cases).
 
 See [docs/cases.md](docs/cases.md) for how to write a case.
 

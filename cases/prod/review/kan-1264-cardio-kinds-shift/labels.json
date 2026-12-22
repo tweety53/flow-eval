@@ -1,0 +1,11 @@
+{
+  "defects": [
+    {
+      "id": "D1",
+      "file": "src/app/src/main/kotlin/com/gymie/workout/core/domain/cycle/cardio/CardioSessions.kt",
+      "line": 37,
+      "severity": "critical",
+      "summary": "Removing SWIM from CardioFamily shifts the positional zip in kinds(): the KIND rows still pass six names with swimming's fifth, so elliptical sessions get swimming's kind (\"Easy\" and \"Endurance\" instead of \"Steady\") and the last name is silently dropped."
+    }
+  ]
+}
