@@ -30,7 +30,9 @@ type Config struct {
 	Harness    harness.Harness
 	Model      string
 	Effort     string
-	PromptPath string
+	PromptName string
+	PromptText string
+	PromptPath string // optional fallback when PromptText is empty
 	K          int
 	Parallel   int
 	Timeout    time.Duration
@@ -58,15 +60,23 @@ func Execute(ctx context.Context, cfg Config) (string, error) {
 		return "", fmt.Errorf("no cases selected for role %s", cfg.Role)
 	}
 
-	promptRaw, err := os.ReadFile(cfg.PromptPath)
-	if err != nil {
-		return "", fmt.Errorf("read prompt %s: %w", cfg.PromptPath, err)
+	promptName := cfg.PromptName
+	promptText := cfg.PromptText
+	if promptText == "" {
+		raw, err := os.ReadFile(cfg.PromptPath)
+		if err != nil {
+			return "", fmt.Errorf("read prompt %s: %w", cfg.PromptPath, err)
+		}
+		promptText = string(raw)
+		if promptName == "" {
+			promptName = cfg.PromptPath
+		}
 	}
-	tmpl, err := template.New("prompt").Parse(string(promptRaw))
+	tmpl, err := template.New("prompt").Parse(promptText)
 	if err != nil {
-		return "", fmt.Errorf("parse prompt template %s: %w", cfg.PromptPath, err)
+		return "", fmt.Errorf("parse prompt template %s: %w", promptName, err)
 	}
-	sum := sha256.Sum256(promptRaw)
+	sum := sha256.Sum256([]byte(promptText))
 	promptHash := hex.EncodeToString(sum[:])
 
 	started := nowFn().UTC()
@@ -81,9 +91,9 @@ func Execute(ctx context.Context, cfg Config) (string, error) {
 		Harness:    cfg.Harness.Name(),
 		Model:      cfg.Model,
 		Effort:     cfg.Effort,
-		PromptName: cfg.PromptPath,
+		PromptName: promptName,
 		PromptHash: promptHash,
-		PromptText: string(promptRaw),
+		PromptText: promptText,
 		K:          cfg.K,
 		StartedAt:  started,
 		Notes:      cfg.Notes,

@@ -31,7 +31,7 @@ go build -o flow-eval ./cmd/flow-eval
 
 | Command | Purpose |
 |---|---|
-| `run` | Execute cases for `--role impl\|review\|visual` against `--harness claude\|agy` and store results + prompt snapshot in SQLite. Pass `--flow-role <name>` (e.g. `review-primary`, `implementer`) and `--prompt <file>` to tag and compare `/flow` runs. |
+| `run` | Execute cases for `--role impl\|review\|visual` against `--harness claude\|agy` and store results + runtime prompt snapshot in SQLite. Pass `--flow` (or `--flow-role <name>`) to capture the live `/flow` prompt directly from `--agents ../agents` at run time and save it verbatim to the store. |
 | `list` | List recorded runs with pass rate, mean score, total cost, average wall time, and baseline badge. Supports `--role` and `--json`. |
 | `show <run-id>` | Print structured run summary and per-case results. Supports `--json`. |
 | `diff [<base>] <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Exits `0` (same/improved), `1` (regressed), or `2` (error / `--strict` case mismatch). |

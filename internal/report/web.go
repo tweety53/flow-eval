@@ -128,13 +128,12 @@ func NewHandler(st *store.Store) http.Handler {
 		}
 
 		data := struct {
-			Role       string
-			RoleRuns   []store.RunSummary
-			BaseID     string
-			CandID     string
-			Diff       *store.RunDiff
-			PromptDiff *TextDiff
-			Error      string
+			Role     string
+			RoleRuns []store.RunSummary
+			BaseID   string
+			CandID   string
+			Diff     *store.RunDiff
+			Error    string
 		}{Role: roleFilter, RoleRuns: roleRuns, BaseID: baseID, CandID: candID}
 
 		if baseID != "" && candID != "" {
@@ -143,10 +142,6 @@ func NewHandler(st *store.Store) http.Handler {
 				data.Error = err.Error()
 			} else {
 				data.Diff = &d
-				if d.Base.PromptText != "" || d.Cand.PromptText != "" {
-					pd := DiffLines(d.Base.PromptText, d.Cand.PromptText)
-					data.PromptDiff = &pd
-				}
 			}
 		}
 		renderHTML(w, diffTmpl, data)
@@ -312,11 +307,6 @@ select { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border);
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
 pre { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; max-height: 360px; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
-.pdiff { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 0; overflow-x: auto; max-height: 420px; font: 12px/1.45 ui-monospace, Menlo, monospace; }
-.pdiff div { padding: 1px 12px; white-space: pre-wrap; word-break: break-word; }
-.pdiff .add { background: var(--ok-bg); color: var(--ok-fg); }
-.pdiff .del { background: var(--bad-bg); color: var(--bad-fg); }
-.pdiff .same { color: var(--muted); }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 a { color: var(--accent); text-decoration: none; }
@@ -537,28 +527,11 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
 </div>
 {{if .OnlyInBase}}<p class="muted small">Only in base: {{range $i, $c := .OnlyInBase}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
 {{if .OnlyInCand}}<p class="muted small">Only in candidate: {{range $i, $c := .OnlyInCand}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
-<details {{if ne .Base.PromptHash .Cand.PromptHash}}open{{end}}>
-  <summary>Prompt Diff: {{if .Base.FlowRole}}<span class="badge flow">flow: {{.Base.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} → {{if .Cand.FlowRole}}<span class="badge flow">flow: {{.Cand.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} {{if ne .Base.PromptHash .Cand.PromptHash}}<span class="badge warn">prompts differ{{with $.PromptDiff}} (+{{.Added}} / -{{.Removed}}){{end}}</span>{{else}}<span class="badge ok">same prompt</span>{{end}}</summary>
-  <div class="small muted" style="margin:6px 0">Base: <code>{{or .Base.PromptName "—"}}</code> ({{shortHash .Base.PromptHash}}) · Candidate: <code>{{or .Cand.PromptName "—"}}</code> ({{shortHash .Cand.PromptHash}})</div>
-  {{with $.PromptDiff}}
-  <div class="pdiff">
-    {{range .Lines}}<div class="{{.Kind}}">{{if eq .Kind "add"}}+ {{else if eq .Kind "del"}}- {{else}}  {{end}}{{.Text}}</div>{{end}}
-  </div>
-  {{end}}
-  <details style="margin-top:8px">
-    <summary class="small muted">View full prompts side by side</summary>
-    <div class="grid2">
-      <div>
-        <h4>Base: {{or .Base.PromptName "—"}}</h4>
-        <pre>{{or .Base.PromptText "No prompt snapshot stored."}}</pre>
-      </div>
-      <div>
-        <h4>Candidate: {{or .Cand.PromptName "—"}}</h4>
-        <pre>{{or .Cand.PromptText "No prompt snapshot stored."}}</pre>
-      </div>
-    </div>
-  </details>
-</details>
+<div class="small muted" style="margin:8px 0">
+  <strong>Base:</strong> {{if .Base.FlowRole}}<span class="badge flow">flow: {{.Base.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} <a href="/runs/{{.Base.ID}}"><code>{{or .Base.PromptName "—"}}</code> ({{shortHash .Base.PromptHash}})</a>
+  &nbsp;→&nbsp;
+  <strong>Candidate:</strong> {{if .Cand.FlowRole}}<span class="badge flow">flow: {{.Cand.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} <a href="/runs/{{.Cand.ID}}"><code>{{or .Cand.PromptName "—"}}</code> ({{shortHash .Cand.PromptHash}})</a>
+</div>
 <table>
   <thead>
     <tr><th>Case</th><th>Status</th><th>Base ({{.Base.Model}})</th><th>Candidate ({{.Cand.Model}})</th><th>Δ Score</th><th>Δ Tokens</th><th>Δ Wall</th><th>Δ Cost</th></tr>

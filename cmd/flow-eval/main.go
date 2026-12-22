@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -19,6 +18,7 @@ import (
 	"github.com/tweety53/flow-eval/internal/cases"
 	"github.com/tweety53/flow-eval/internal/grade"
 	"github.com/tweety53/flow-eval/internal/harness"
+	"github.com/tweety53/flow-eval/internal/prompts"
 	"github.com/tweety53/flow-eval/internal/report"
 	"github.com/tweety53/flow-eval/internal/run"
 	"github.com/tweety53/flow-eval/internal/store"
@@ -86,7 +86,8 @@ func runCmd(args []string) int {
 	parallel := fs.Int("parallel", 2, "concurrent trials")
 	only := fs.String("cases", "", "comma-separated case IDs (default: all for role)")
 	root := fs.String("root", "cases", "cases root directory")
-	promptPath := fs.String("prompt", "", "custom prompt template path (default: prompts/<role>.md)")
+	promptPath := fs.String("prompt", "", "custom prompt template path (overrides basic and --flow)")
+	agentsDir := fs.String("agents", "../agents", "agents repo checkout used to capture live /flow prompts at run time")
 	dbPath := fs.String("db", defaultDB, "SQLite database path")
 	judgeHarnessName := fs.String("judge-harness", "claude", "harness used by the review judge: claude or agy")
 	judgeModel := fs.String("judge-model", "sonnet", "model used by the review judge")
@@ -129,15 +130,12 @@ func runCmd(args []string) int {
 	}
 	resolvedFlowRole := strings.TrimSpace(*flowRole)
 	if *useFlow && resolvedFlowRole == "" {
-		resolvedFlowRole = defaultFlowRole(*role)
+		resolvedFlowRole = prompts.DefaultFlowRole(*role)
 	}
-	pPath := *promptPath
-	if pPath == "" {
-		if resolvedFlowRole != "" {
-			pPath = filepath.Join("prompts", "flow", resolvedFlowRole+".md")
-		} else {
-			pPath = filepath.Join("prompts", *role+".md")
-		}
+	resolvedPrompt, err := prompts.Resolve(*role, resolvedFlowRole, *promptPath, "prompts", *agentsDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
+		return 2
 	}
 
 	st, err := store.Open(*dbPath)
@@ -170,7 +168,8 @@ func runCmd(args []string) int {
 		Harness:    h,
 		Model:      *model,
 		Effort:     *effort,
-		PromptPath: pPath,
+		PromptName: resolvedPrompt.Name,
+		PromptText: resolvedPrompt.Text,
 		K:          *k,
 		Parallel:   *parallel,
 		Timeout:    *timeout,
@@ -201,19 +200,6 @@ func runCmd(args []string) int {
 	fmt.Println()
 	report.WriteRunDetail(os.Stdout, detail)
 	return 0
-}
-
-func defaultFlowRole(role string) string {
-	switch role {
-	case "impl":
-		return "implementer"
-	case "review":
-		return "review-primary"
-	case "visual":
-		return "visual-verify"
-	default:
-		return ""
-	}
 }
 
 func listCmd(args []string) int {

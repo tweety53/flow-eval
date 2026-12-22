@@ -62,10 +62,3 @@ func TestReportFormattingAndWebHandler(t *testing.T) {
 		}
 	}
 }
-
-func TestDiffLines(t *testing.T) {
-	d := DiffLines("a\nb\nc\n", "a\nx\nc\nd\n")
-	if d.Added != 2 || d.Removed != 1 {
-		t.Fatalf("got +%d/-%d, want +2/-1: %+v", d.Added, d.Removed, d.Lines)
-	}
-}
