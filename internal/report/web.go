@@ -27,11 +27,15 @@ func NewHandler(st *store.Store) http.Handler {
 			return
 		}
 		baselines := map[string]string{}
+		var baselineRuns, otherRuns []store.RunSummary
 		basicPair := map[string]string{} // flow run ID -> matching basic run ID (same role+model, else same role)
 		flowPair := map[string]string{}  // basic run ID -> matching flow run ID (same role+model, else same role)
 		for _, rn := range runs {
 			if rn.IsBaseline {
 				baselines[rn.Role] = rn.ID
+				baselineRuns = append(baselineRuns, rn)
+			} else {
+				otherRuns = append(otherRuns, rn)
 			}
 		}
 		for _, rn := range runs {
@@ -42,12 +46,14 @@ func NewHandler(st *store.Store) http.Handler {
 			}
 		}
 		renderHTML(w, indexTmpl, struct {
-			Role      string
-			Runs      []store.RunSummary
-			Baselines map[string]string
-			BasicPair map[string]string
-			FlowPair  map[string]string
-		}{role, runs, baselines, basicPair, flowPair})
+			Role         string
+			Runs         []store.RunSummary
+			BaselineRuns []store.RunSummary
+			OtherRuns    []store.RunSummary
+			Baselines    map[string]string
+			BasicPair    map[string]string
+			FlowPair     map[string]string
+		}{role, runs, baselineRuns, otherRuns, baselines, basicPair, flowPair})
 	})
 
 	mux.HandleFunc("GET /runs/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -288,6 +294,9 @@ th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: v
 tr.improved { background: var(--ok-bg); }
 tr.regressed { background: var(--bad-bg); }
 tr.infra { background: var(--warn-bg); }
+tr.selected { background: var(--accent-soft); }
+tr.dimmed { opacity: .28; }
+tr.dimmed td { pointer-events: none; }
 .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
 .badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
 .badge.bad { background: var(--bad-bg); color: var(--bad-fg); }
@@ -332,25 +341,61 @@ var indexTmpl = template.Must(template.New("index").Funcs(funcMap).Parse(`<!doct
 <p class="muted">No runs recorded yet. Run <code>flow-eval run ...</code> to populate the database.</p>
 {{else}}
 <div class="toolbar">
-  <span class="muted small">Check any 2 runs of the same role to compare side-by-side, or click <strong>vs baseline</strong>.</span>
+  <span id="pickHint" class="muted small">Check any 2 runs of the same role to compare side-by-side, or click <strong>vs basic</strong> / <strong>vs baseline</strong>.</span>
   <button id="compareBtn" class="btn primary" disabled>Compare selected (0/2)</button>
 </div>
+{{if .BaselineRuns}}
+<h2>Baselines</h2>
 <table>
   <thead>
-    <tr><th style="width:28px"></th><th>Model / Run</th><th>Role</th><th>Pass</th><th>Score</th><th>Est. Cost</th><th>Tokens</th><th>Avg Wall</th><th>Compare</th></tr>
+    <tr><th style="width:28px"></th><th>Model / Prompt</th><th>Role</th><th>Pass</th><th>Score</th><th>Est. Cost</th><th>Tokens</th><th>Avg Wall</th><th>Compare</th></tr>
   </thead>
   <tbody>
-  {{range .Runs}}
-  {{$base := index $.Baselines .Role}}
+  {{range .BaselineRuns}}
   {{$basic := index $.BasicPair .ID}}
   {{$flow := index $.FlowPair .ID}}
-  <tr>
-    <td><input type="checkbox" class="pick" data-id="{{.ID}}" data-role="{{.Role}}"></td>
+  <tr class="run-row" data-role="{{.Role}}" data-id="{{.ID}}">
+    <td><input type="checkbox" class="pick" data-id="{{.ID}}" data-role="{{.Role}}" data-ts="{{.StartedAt.UnixNano}}"></td>
     <td>
       <a href="/runs/{{.ID}}"><strong>{{.Model}}</strong></a>
       <span class="muted small">({{.Effort}})</span>
       {{if .FlowRole}}<span class="badge flow">flow: {{.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}}
-      {{if .IsBaseline}}<span class="badge base">★ baseline</span>{{end}}
+      <span class="badge base">★ baseline</span>
+      <div class="muted small">{{.StartedAt.Format "Jan 02 15:04"}} · {{.Harness}}{{if .PromptName}} · {{.PromptName}} ({{shortHash .PromptHash}}){{end}}</div>
+    </td>
+    <td><span class="badge role">{{.Role}}</span></td>
+    <td>{{.Passes}}/{{.ValidTrials}} <span class="muted small">({{pct .PassRate}})</span></td>
+    <td><strong>{{printf "%.1f" .MeanScore}}</strong></td>
+    <td>{{money .TotalCostUSD}}</td>
+    <td><strong>{{tok .TotalTokens}}</strong><div class="muted small">{{tok .TotalInputTokens}} in · {{tok .TotalOutputTokens}} out</div></td>
+    <td>{{sec .AvgWallMS}}</td>
+    <td style="white-space:nowrap">
+      {{if $basic}}<a class="btn primary" href="/diff?role={{.Role}}&base={{$basic}}&cand={{.ID}}">vs basic</a>
+      {{else if $flow}}<a class="btn primary" href="/diff?role={{.Role}}&base={{.ID}}&cand={{$flow}}">vs flow</a>
+      {{else}}<a class="btn" href="/diff?role={{.Role}}&cand={{.ID}}">diff</a>{{end}}
+    </td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}
+{{if .OtherRuns}}
+<h2>Runs</h2>
+<table>
+  <thead>
+    <tr><th style="width:28px"></th><th>Model / Prompt</th><th>Role</th><th>Pass</th><th>Score</th><th>Est. Cost</th><th>Tokens</th><th>Avg Wall</th><th>Compare</th></tr>
+  </thead>
+  <tbody>
+  {{range .OtherRuns}}
+  {{$base := index $.Baselines .Role}}
+  {{$basic := index $.BasicPair .ID}}
+  {{$flow := index $.FlowPair .ID}}
+  <tr class="run-row" data-role="{{.Role}}" data-id="{{.ID}}">
+    <td><input type="checkbox" class="pick" data-id="{{.ID}}" data-role="{{.Role}}" data-ts="{{.StartedAt.UnixNano}}"></td>
+    <td>
+      <a href="/runs/{{.ID}}"><strong>{{.Model}}</strong></a>
+      <span class="muted small">({{.Effort}})</span>
+      {{if .FlowRole}}<span class="badge flow">flow: {{.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}}
       <div class="muted small">{{.StartedAt.Format "Jan 02 15:04"}} · {{.Harness}}{{if .PromptName}} · {{.PromptName}} ({{shortHash .PromptHash}}){{end}}</div>
     </td>
     <td><span class="badge role">{{.Role}}</span></td>
@@ -375,25 +420,38 @@ var indexTmpl = template.Must(template.New("index").Funcs(funcMap).Parse(`<!doct
   {{end}}
   </tbody>
 </table>
+{{end}}
 <script>
 const boxes = [...document.querySelectorAll('.pick')];
 const btn = document.getElementById('compareBtn');
+const hint = document.getElementById('pickHint');
 function sync() {
   const checked = boxes.filter(b => b.checked);
   const role = checked.length ? checked[0].dataset.role : '';
   boxes.forEach(b => {
-    if (!b.checked) b.disabled = (checked.length >= 2) || (role && b.dataset.role !== role);
+    const row = b.closest('tr');
+    const otherRole = Boolean(role && b.dataset.role !== role);
+    const full = checked.length >= 2 && !b.checked;
+    b.disabled = otherRole || full;
+    if (row) {
+      row.classList.toggle('selected', b.checked);
+      row.classList.toggle('dimmed', otherRole);
+    }
   });
   btn.disabled = checked.length !== 2;
   btn.textContent = checked.length === 2 ? 'Compare 2 selected →' : 'Compare selected (' + checked.length + '/2)';
+  if (checked.length === 1) {
+    hint.textContent = 'Select one more ' + role + ' run to compare (other roles disabled).';
+  } else {
+    hint.innerHTML = 'Check any 2 runs of the same role to compare side-by-side, or click <strong>vs basic</strong> / <strong>vs baseline</strong>.';
+  }
 }
 boxes.forEach(b => b.addEventListener('change', sync));
 btn.addEventListener('click', () => {
-  const [a, b] = boxes.filter(x => x.checked);
-  if (!a || !b) return;
-  // Older run is listed lower in table -> use it as base, newer as cand.
-  window.location.href = '/diff?role=' + encodeURIComponent(a.dataset.role) +
-    '&base=' + encodeURIComponent(b.dataset.id) + '&cand=' + encodeURIComponent(a.dataset.id);
+  const checked = boxes.filter(x => x.checked).sort((a, b) => Number(a.dataset.ts) - Number(b.dataset.ts));
+  if (checked.length !== 2) return;
+  window.location.href = '/diff?role=' + encodeURIComponent(checked[0].dataset.role) +
+    '&base=' + encodeURIComponent(checked[0].dataset.id) + '&cand=' + encodeURIComponent(checked[1].dataset.id);
 });
 </script>
 {{end}}
