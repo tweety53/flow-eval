@@ -164,7 +164,7 @@ type Run struct {
 	SuiteCases     int      `json:"suite_cases,omitzero"` // cases the suite held at launch
 	Interrupted    bool     `json:"interrupted,omitzero"`
 
-	// The judge that graded a review run; empty on other roles.
+	// The judge of a review or visual run; empty on impl runs and on visual runs from before it graded them.
 	JudgeHarness string `json:"judge_harness,omitempty"`
 	JudgeModel   string `json:"judge_model,omitempty"`
 	JudgeEffort  string `json:"judge_effort,omitempty"`

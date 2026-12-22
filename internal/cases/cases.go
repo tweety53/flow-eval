@@ -51,9 +51,9 @@ type Case struct {
 // ReviewDefect is one labelled defect in a review case's labels.json.
 type ReviewDefect struct {
 	ID       string `json:"id"`
-	File     string `json:"file"`
-	Line     int    `json:"line,omitempty"`
-	Severity string `json:"severity"`
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitzero"`
+	Severity string `json:"severity,omitempty"`
 	Summary  string `json:"summary"`
 }
 
@@ -71,6 +71,16 @@ type VisualDefect struct {
 type VisualLabels struct {
 	Verdict string         `json:"verdict"` // "match" or "mismatch"
 	Defects []VisualDefect `json:"defects,omitempty"`
+}
+
+// Numbered gives the defects the ids D1, D2 and so on, by their place in labels.json, in the form a
+// judge compares with.
+func (l VisualLabels) Numbered() ReviewLabels {
+	var out ReviewLabels
+	for i, d := range l.Defects {
+		out.Defects = append(out.Defects, ReviewDefect{ID: fmt.Sprintf("D%d", i+1), Summary: d.Summary})
+	}
+	return out
 }
 
 // LoadAll loads and validates cases under root/<kind>/<role>/<id>/. An empty kind or KindAll loads
@@ -252,6 +262,9 @@ func loadOne(dir, roleDir, id string) (Case, []string) {
 		if err != nil {
 			problems = append(problems, err.Error())
 		} else {
+			if slices.ContainsFunc(l.Defects, func(d VisualDefect) bool { return strings.TrimSpace(d.Summary) == "" }) {
+				problems = append(problems, "every defect needs a summary")
+			}
 			switch l.Verdict {
 			case "match":
 				if len(l.Defects) > 0 {

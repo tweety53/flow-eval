@@ -403,15 +403,29 @@ func TestExecute_KeepsTheTraceOfAFailedTrial(t *testing.T) {
 	}
 }
 
-func TestExecute_NamesNoJudgeWhereNoneGrades(t *testing.T) {
+// mismatchCase writes a visual case with two labelled defects and returns it.
+func mismatchCase(t *testing.T, id string) cases.Case {
+	t.Helper()
+	c := visualCase(t, id)
+	labels := `{"verdict":"mismatch","defects":[{"summary":"title too small"},{"summary":"square corners"}]}`
+	if err := os.WriteFile(filepath.Join(c.Dir, "labels.json"), []byte(labels), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestExecute_GradesTheDefectsAVisualTrialNames(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
 	id, err := Execute(t.Context(), Config{
-		Role: "visual", Harness: fakeHarness{text: `{"verdict":"match"}`}, Model: "m", Effort: "low", PromptText: "p", Store: st,
-		Cases: []cases.Case{visualCase(t, "c1")}, Judge: grade.HarnessJudge{Harness: failingHarness{}, Model: "j", Effort: "low"},
+		Role: "visual", Harness: fakeHarness{text: `{"verdict":"mismatch","defects":["wrong icon"]}`}, Model: "m", Effort: "low", PromptText: "p", Store: st,
+		Cases: []cases.Case{mismatchCase(t, "c1")},
+		Judge: grade.HarnessJudge{
+			Harness: fakeHarness{text: `{"matched":[],"missed":["D1","D2"],"false_positives":["wrong icon"],"summary":"none"}`, cost: 0.02}, Model: "j", Effort: "high",
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -420,7 +434,48 @@ func TestExecute_NamesNoJudgeWhereNoneGrades(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := d.Summary; s.JudgeHarness != "" || s.JudgeModel != "" || s.JudgeEffort != "" || d.Trials[0].JudgeCostUnknown {
-		t.Errorf("a visual run names a judge: %+v", s.Run)
+	if got := d.Trials[0]; got.Passed || got.Score != 0 || got.JudgeCostUSD != 0.02 || got.InfraError {
+		t.Errorf("trial = %+v, want a failed one, score 0, with the judge's price", got)
+	}
+	if s := d.Summary; s.JudgeHarness != "fake" || s.JudgeModel != "j" || s.JudgeEffort != "high" {
+		t.Errorf("judge = %q %q %q", s.JudgeHarness, s.JudgeModel, s.JudgeEffort)
+	}
+}
+
+func TestExecute_PaysNoJudgeForAVerdictAlone(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := Execute(t.Context(), Config{
+		Role: "visual", Harness: fakeHarness{text: `{"verdict":"match"}`}, Model: "m", Effort: "low", PromptText: "p", Store: st,
+		Cases: []cases.Case{visualCase(t, "right"), mismatchCase(t, "wrong")},
+		Judge: grade.HarnessJudge{Harness: failingHarness{}, Model: "j", Effort: "low"}, // a call would leave the trial unscored
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.GetRun(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Summary.InfraErrors != 0 || d.Summary.Passes != 1 || d.Summary.JudgeCostUnknown {
+		t.Errorf("summary = %+v, want both trials scored without a judge call", d.Summary)
+	}
+}
+
+func TestPrepare_NamesTheJudgeOnlyWhereOneGrades(t *testing.T) {
+	for role, want := range map[string]string{"review": "j", "visual": "j", "impl": ""} {
+		p, err := prepare(Config{
+			Role: role, Harness: fakeHarness{}, PromptText: "p", Cases: []cases.Case{{ID: "c"}},
+			Judge: grade.HarnessJudge{Harness: fakeHarness{}, Model: "j", Effort: "low"},
+		}, "stamp-suffix", time.Now(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.run.JudgeModel != want {
+			t.Errorf("%s run names judge %q, want %q", role, p.run.JudgeModel, want)
+		}
 	}
 }

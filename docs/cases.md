@@ -46,6 +46,17 @@ cases/<kind>/visual/<id>/
   labels.json   # {"verdict": "match"|"mismatch", "defects": [{"summary": "..."}]}
 ```
 
+A `match` case lists no defects; a `mismatch` case lists at least one, each with a `summary`.
+
+When a trial rightly says `mismatch`, a judge model compares the defects it named with these labels. The trial passes with at least
+half of them matched and a precision of at least 0.5. The judge does not see the images, so:
+
+- Write each `summary` to be understood on its own: which element, where, and how it departs from the mockup.
+- Put one departure in each defect. One that joins several is matched when any of them is named.
+- Name every difference that is test data or state in the `description` of `case.json`, and say that it is not a defect. The judge
+  reads it, and does not count such a finding as a false positive. Any other finding that no label covers is one.
+- Add new defects at the end. They are numbered D1, D2 and so on by their place, and stored results refer to those numbers.
+
 ## Prod cases
 
 An agent writes a prod case by hand, and only when the operator asks for one and has approved that
@@ -55,7 +66,7 @@ case first. Nothing is collected or added automatically.
 2. Create `cases/prod/<role>/<id>/` with the files its role needs, listed above.
 3. In `case.json`, set `id` (the directory name), `role`, `title`, and `source`:
    `{"repo": "<repository>", "change": "<Jira key or change name>"}`. The Prod page shows `source.repo`.
-   Put the branch, the commit, and any difference that is test data rather than a defect in `description`.
+   Put the branch, the commit, and any difference that is test data rather than a defect in `description`; the judge of a visual case reads it.
 4. In `labels.json`, list only the approved defects.
 5. Validate, then commit. Do not run an eval on the case unless the operator asks for it.
 

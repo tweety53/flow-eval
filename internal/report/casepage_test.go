@@ -325,6 +325,7 @@ func TestFacts_KeepUnknownApartFromZero(t *testing.T) {
 func TestCaseTrial_ShowsTheOutputOnlyWhenNothingElseTellsIt(t *testing.T) {
 	for _, tc := range []struct{ name, role, output, details, outcome, message string }{
 		{"a verdict", "visual", `{"verdict":"match"}`, `{"verdict":"match"}`, "Said match, expected mismatch", ""},
+		{"a verdict alone", "visual", `{"verdict":"mismatch"}`, `{"verdict":"mismatch","defects":["x"]}`, "Said mismatch, expected mismatch", ""},
 		{"no verdict", "visual", "looks fine", "", "Graded", "looks fine"},
 		{"readable findings", "review", `{"defects":[]}`, "", "Graded", ""},
 		{"unreadable findings", "review", "looks fine", "", "Graded", "looks fine"},
@@ -446,7 +447,7 @@ func TestCasePage_SaysWhosePriceItShows(t *testing.T) {
 		note       string
 	}{
 		{"judged", "review", judged, "Price leaves out the judge."},
-		{"no judge", "visual", trial("a", 0), ""},
+		{"no judge", "impl", trial("a", 0), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			page := casePageOf(t, tc.role, "", visualRun("1", "sonnet", 0, "", tc.trial))

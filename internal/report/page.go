@@ -80,6 +80,7 @@ var _sharedTmpl = template.Must(template.New("shared").Funcs(template.FuncMap{
 	"scoreOf":    scoreOf,
 	"judgeCost":  judgeCost,
 	"judgeName":  judgeName,
+	"judgeLine":  judgeLine,
 	"promptName": promptName,
 	"runName":    runName,
 	"shortTime":  func(t time.Time) string { return shortTime(t) },

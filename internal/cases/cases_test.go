@@ -178,3 +178,23 @@ func TestRepoReviewPatchesParse(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadAll_RejectsAVisualDefectWithoutASummary(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, KindGeneric, "visual", "v")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"case.json": `{"id":"v","role":"visual","title":"V"}`, "mockup.png": "m", "capture.png": "c",
+		"labels.json": `{"verdict":"mismatch","defects":[{"summary":"a"},{"summary":" "}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, invalid, err := LoadAll(root, KindGeneric, "visual")
+	if err != nil || len(invalid) != 1 || !strings.Contains(invalid[0].Error(), "every defect needs a summary") {
+		t.Errorf("invalid = %v, %v, want the blank defect named", invalid, err)
+	}
+}

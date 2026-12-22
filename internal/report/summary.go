@@ -71,6 +71,18 @@ type modelResult struct {
 
 func (m modelResult) flow() setup { return m.sides[withFlow] }
 
+// verdictOnly reports whether m holds results whose visual defects were not graded.
+func (m modelResult) verdictOnly() bool {
+	for _, s := range m.sides {
+		for _, c := range s {
+			if c.verdictOnly {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // roleResults lists the models that have a result in role, the cheapest with flow first. Models
 // without every price recorded, then those without a flow result, come last.
 func roleResults(h *health, models map[string]modelOption, role string) []modelResult {
@@ -453,6 +465,9 @@ func newRoleView(role string, own []cases.Case, models []modelResult) roleView {
 		return v
 	}
 	v.Verdict = newAdvice(models, len(own))
+	if slices.ContainsFunc(models, modelResult.verdictOnly) {
+		v.Verdict.Note += " " + _verdictOnlyNote
+	}
 	for _, m := range models {
 		view := modelView{Name: m.model.family, Effort: m.model.effort, Short: m.name}
 		for side := range sides {

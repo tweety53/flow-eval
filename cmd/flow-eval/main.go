@@ -182,9 +182,9 @@ func runCmd(args []string) int {
 	promptPath := fs.String("prompt", "", "custom prompt template path, run as one side and left out of health; needs --role")
 	agentsDir := fs.String("agents", "../agents", "agents repo checkout used to capture live /flow prompts at run time")
 	dbPath := fs.String("db", defaultDB, "SQLite database path")
-	judgeHarnessName := fs.String("judge-harness", "claude", "harness used by the review judge: claude or agy")
-	judgeModel := fs.String("judge-model", "sonnet", "model used by the review judge")
-	judgeEffort := fs.String("judge-effort", "low", "effort used by the review judge")
+	judgeHarnessName := fs.String("judge-harness", "claude", "harness used by the judge of review and visual cases: claude or agy")
+	judgeModel := fs.String("judge-model", "sonnet", "model used by the judge of review and visual cases")
+	judgeEffort := fs.String("judge-effort", "low", "effort used by the judge of review and visual cases")
 	notes := fs.String("notes", "", "optional run note")
 	timeout := fs.Duration("timeout", 5*time.Minute, "per-trial timeout")
 

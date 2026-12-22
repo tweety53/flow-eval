@@ -191,7 +191,7 @@ type compareSide struct {
 
 type comparedTrial struct {
 	store.Trial
-	Why  string // what the judge counted against a review, "" when nothing was
+	Why  string // the defects it missed or invented, "" when nothing was
 	Full string // the summary Why stands for, "" without Why
 }
 
@@ -210,10 +210,9 @@ func newCompareView(d store.RunDiff) *compareView {
 	count := map[string]int{}
 	for _, c := range d.Cases {
 		count[c.Status]++
-		role := d.Base.Role
 		v.Cases = append(v.Cases, compareCase{ID: c.CaseID, Status: c.Status, Facts: caseFacts(c, d.Margin), Sides: [2]compareSide{
-			newCompareSide(role, c.BaseScore, c.BasePasses, c.BaseValid, c.BaseAvgWallMS, c.BaseCostUSD, c.BaseTrials),
-			newCompareSide(role, c.CandScore, c.CandPasses, c.CandValid, c.CandAvgWallMS, c.CandCostUSD, c.CandTrials),
+			newCompareSide(c.BaseScore, c.BasePasses, c.BaseValid, c.BaseAvgWallMS, c.BaseCostUSD, c.BaseTrials),
+			newCompareSide(c.CandScore, c.CandPasses, c.CandValid, c.CandAvgWallMS, c.CandCostUSD, c.CandTrials),
 		}})
 		if c.Status == "infra" {
 			continue
@@ -222,6 +221,9 @@ func newCompareView(d store.RunDiff) *compareView {
 		b = sums{b.passes + c.CandPasses, b.valid + c.CandValid, b.score + c.CandScore, b.usd + c.CandCostUSD, b.ms + c.CandAvgWallMS, b.tokens + c.CandTokens}
 	}
 	v.Title, v.Note = compareVerdict(d, count)
+	if gradedApart(d) {
+		v.Note += " " + _verdictOnlyNote
+	}
 	n := len(d.Cases) - count["infra"]
 	if n == 0 {
 		return v
@@ -240,6 +242,13 @@ func newCompareView(d store.RunDiff) *compareView {
 		{Name: "Prompt", Values: [2]string{promptName(d.Base.Run), promptName(d.Cand.Run)}},
 	}
 	return v
+}
+
+// gradedApart reports whether a case's visual defects were graded in only one of the runs.
+func gradedApart(d store.RunDiff) bool {
+	return slices.ContainsFunc(d.Cases, func(c store.CaseDiff) bool {
+		return slices.ContainsFunc(c.BaseTrials, verdictOnly) != slices.ContainsFunc(c.CandTrials, verdictOnly)
+	})
 }
 
 // caseFacts lists c's numbers. A score is compared only when both runs have one.
@@ -335,11 +344,11 @@ func compareVerdict(d store.RunDiff, count map[string]int) (title, note string) 
 	}
 }
 
-func newCompareSide(role string, score float64, passes, valid int, ms int64, usd float64, trials []store.Trial) compareSide {
+func newCompareSide(score float64, passes, valid int, ms int64, usd float64, trials []store.Trial) compareSide {
 	s := compareSide{Scored: valid > 0, Pass: passes*2 > valid, Score: fmt.Sprintf("%.0f", score)}
 	for _, t := range trials {
 		ct := comparedTrial{Trial: t}
-		if why := reason(role, t); why != clip(t.Summary) {
+		if why := reason(t); why != clip(t.Summary) {
 			ct.Why, ct.Full = why, t.Summary
 		}
 		s.Trials = append(s.Trials, ct)

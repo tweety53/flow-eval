@@ -93,19 +93,19 @@ func TestReason_NamesWhatCostTheScore(t *testing.T) {
 	review := func(details string) store.Trial { return store.Trial{Summary: long, DetailsJSON: details} }
 	clipped := strings.TrimSpace(strings.Repeat("word ", 20)) + "…"
 	for _, tc := range []struct {
-		name, role string
-		trial      store.Trial
-		want       string
+		name  string
+		trial store.Trial
+		want  string
 	}{
-		{"missed and invented", "review", review(`{"matched":["D1"],"missed":["D2"],"false_positives":["x","y"]}`), "missed 1 of 2 defects, 2 false positives"},
-		{"only invented", "review", review(`{"matched":["D1"],"false_positives":["x"]}`), "1 false positive"},
-		{"the verdict names no fault", "review", review(`{"matched":["D1"]}`), clipped},
-		{"no verdict", "impl", store.Trial{Summary: long}, clipped},
-		{"short enough", "impl", store.Trial{Summary: "go vet\n failed"}, "go vet failed"},
-		{"no summary", "impl", store.Trial{Error: "timed out"}, "timed out"},
+		{"missed and invented", review(`{"matched":["D1"],"missed":["D2"],"false_positives":["x","y"]}`), "missed 1 of 2 defects, 2 false positives"},
+		{"only invented", review(`{"matched":["D1"],"false_positives":["x"]}`), "1 false positive"},
+		{"the verdict names no fault", review(`{"matched":["D1"]}`), clipped},
+		{"no verdict", store.Trial{Summary: long}, clipped},
+		{"short enough", store.Trial{Summary: "go vet\n failed"}, "go vet failed"},
+		{"no summary", store.Trial{Error: "timed out"}, "timed out"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := reason(tc.role, tc.trial); got != tc.want {
+			if got := reason(tc.trial); got != tc.want {
 				t.Errorf("reason = %q, want %q", got, tc.want)
 			}
 		})

@@ -57,24 +57,25 @@ const (
 
 // cell is one case's result on one side of a launch.
 type cell struct {
-	runID      string
-	when       time.Time
-	scored     bool
-	pass       bool // more than half of the scored trials passed
-	score      float64
-	sec        float64    // average per trial
-	cost       float64    // all trials
-	infra      int        // trials lost to an infra error, which are not scored
-	infraCost  float64    // what those cost
-	unpriced   bool       // a scored trial has no recorded price
-	judge      store.Cost // what the judge of those trials cost
-	trials     int
-	totals     trace.Totals // all trials
-	why        string       // the reason for the score, or for having none, in a line
-	full       string       // the same in full
-	status     cellStatus
-	prev       *cell // previous scored result; nil when there is none
-	pastScores []string
+	runID       string
+	when        time.Time
+	scored      bool
+	pass        bool // more than half of the scored trials passed
+	score       float64
+	sec         float64    // average per trial
+	cost        float64    // all trials
+	infra       int        // trials lost to an infra error, which are not scored
+	infraCost   float64    // what those cost
+	unpriced    bool       // a scored trial has no recorded price
+	judge       store.Cost // what the judge of those trials cost
+	trials      int
+	totals      trace.Totals // all trials
+	why         string       // the reason for the score, or for having none, in a line
+	full        string       // the same in full
+	verdictOnly bool         // a scored trial's visual defects were not graded
+	status      cellStatus
+	prev        *cell // previous scored result; nil when there is none
+	pastScores  []string
 }
 
 // costPerTrial returns the average price of a scored trial, without its judge's. Only a scored cell
@@ -119,12 +120,28 @@ func (l *launch) compare(latest map[resultKey]*cell) {
 	for side := range sides {
 		for key, c := range l.cells[side] {
 			k := resultKey{l.series, side, key}
-			c.compare(latest[k])
+			prev := latest[k]
+			if prev != nil && prev.verdictOnly != c.verdictOnly { // graded by another rule
+				prev = nil
+			}
+			c.compare(prev)
 			if c.scored {
 				latest[k] = c
 			}
 		}
 	}
+}
+
+// anyVerdictOnly reports whether launches hold a result in suite, or in any when it is "", whose
+// visual defects were not graded.
+func anyVerdictOnly(launches []*launch, suite string) bool {
+	return slices.ContainsFunc(launches, func(l *launch) bool {
+		return slices.ContainsFunc(l.keys(suite), func(key caseKey) bool {
+			return slices.ContainsFunc(l.cells[:], func(cells map[caseKey]*cell) bool {
+				return cells[key] != nil && cells[key].verdictOnly
+			})
+		})
+	})
 }
 
 func newLaunch(s store.Launch, suiteHasCases map[string]bool) *launch {
@@ -217,6 +234,7 @@ func newCell(r store.Run, trials []store.Trial) *cell {
 		scored++
 		c.unpriced = c.unpriced || t.CostUSD == 0
 		c.score += t.Score
+		c.verdictOnly = c.verdictOnly || verdictOnly(t)
 		c.sec += float64(t.WallMS) / 1000
 		if t.Passed {
 			passed++
@@ -235,7 +253,7 @@ func newCell(r store.Run, trials []store.Trial) *cell {
 	c.score /= float64(scored)
 	c.sec /= float64(scored)
 	c.pass = passed*2 > scored
-	c.why, c.full = reason(r.Role, *worst), cmp.Or(worst.Summary, worst.Error)
+	c.why, c.full = reason(*worst), cmp.Or(worst.Summary, worst.Error)
 	return c
 }
 
@@ -247,21 +265,19 @@ func (c *cell) rest() string {
 	return c.full
 }
 
-// reason says in a line why t scored as it did: what the judge counted against a review, or else the
+// reason says in a line why t scored as it did: the defects it missed or invented, or else the
 // start of the trial's summary.
-func reason(role string, t store.Trial) string {
-	if role == _judgeRole {
-		if v := newVerdict(t, nil); v != nil {
-			var faults []string
-			if n := len(v.Missed); n > 0 {
-				faults = append(faults, fmt.Sprintf("missed %d of %s", n, plural(n+len(v.Found), "defect")))
-			}
-			if n := len(v.FalsePositives); n > 0 {
-				faults = append(faults, plural(n, "false positive"))
-			}
-			if len(faults) > 0 {
-				return strings.Join(faults, ", ")
-			}
+func reason(t store.Trial) string {
+	if v := newVerdict(t, nil); v != nil {
+		var faults []string
+		if n := len(v.Missed); n > 0 {
+			faults = append(faults, fmt.Sprintf("missed %d of %s", n, plural(n+len(v.Found), "defect")))
+		}
+		if n := len(v.FalsePositives); n > 0 {
+			faults = append(faults, plural(n, "false positive"))
+		}
+		if len(faults) > 0 {
+			return strings.Join(faults, ", ")
 		}
 	}
 	return clip(cmp.Or(t.Summary, t.Error))

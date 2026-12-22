@@ -150,7 +150,7 @@ func newFacts(role string, in [sides]*store.RunDetail) []factRow {
 		of   func(store.RunDetail) fact
 	}
 	columns := []column{{"Time", timeFact}, {"Price", priceFact}}
-	if role == _judgeRole {
+	if role != "impl" {
 		columns = append(columns, column{"Judge price", judgeFact})
 	}
 	columns = append(columns,
@@ -229,10 +229,11 @@ func priceFact(d store.RunDetail) fact {
 	return fact{Value: finePrice(mean(d.Trials, func(t store.Trial) float64 { return t.CostUSD }))}
 }
 
-// judgeFact is the judge's price per judged trial. A trial that failed before grading had no judge.
+// judgeFact is the judge's price per judged trial. A trial that failed before grading had no judge, nor
+// had a visual one whose verdict settled its score.
 func judgeFact(d store.RunDetail) fact {
 	judged := slices.DeleteFunc(slices.Clone(d.Trials), func(t store.Trial) bool {
-		return t.InfraError && t.Cost == store.Cost{}
+		return (t.InfraError || d.Summary.Role == "visual") && t.Cost == store.Cost{}
 	})
 	if len(judged) == 0 {
 		return fact{Note: "not judged"}
@@ -319,7 +320,7 @@ func newCaseTrial(role string, t store.Trial, expected string) caseTrialView {
 	v.Message = strings.TrimSpace(t.Output)
 	v.Outcome = []outcomePart{{Text: capitalize(cmp.Or(t.Summary, t.Error)), Bad: !t.Passed}}
 	switch role {
-	case _judgeRole:
+	case "review":
 		if v.Verdict = newVerdict(t, nil); v.Verdict != nil {
 			v.Outcome, v.Judge = reviewOutcome(*v.Verdict), t.Summary
 		}
@@ -332,8 +333,16 @@ func newCaseTrial(role string, t store.Trial, expected string) caseTrialView {
 	case "visual":
 		var said grade.VisualOutput
 		if err := json.Unmarshal([]byte(t.DetailsJSON), &said); err == nil && said.Verdict != "" {
-			v.Outcome[0].Text = "Said " + said.Verdict + ", expected " + expected
+			v.Outcome = []outcomePart{{Text: "Said " + said.Verdict + ", expected " + expected, Bad: said.Verdict != expected}}
 			v.Visual, v.Message = said.Defects, ""
+			if v.Verdict = newVerdict(t, nil); v.Verdict != nil {
+				v.Outcome = append(v.Outcome, reviewOutcome(*v.Verdict)...)
+				if judgeLine(t.Cost) != "" {
+					v.Judge = t.Summary
+				}
+			} else if verdictOnly(t) {
+				v.Outcome = append(v.Outcome, outcomePart{Text: "defects not graded"})
+			}
 		}
 	}
 	return v
@@ -456,7 +465,7 @@ var caseRunTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("caserun"
 {{- if .InfraError}}<p class="warn">Not scored. {{.Error}}</p>
 {{- else}}<p><b>{{range $i, $p := .Outcome}}{{if $i}}, {{end}}{{if .Bad}}<span class="worse">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</b></p>{{with .Judge}}<div class="muted">{{template "long" (print "Judge: " .)}}</div>{{end}}
 {{- with .Verdict}}{{with .FalsePositives}}<details class="fold" open><summary><span class="n">False positives</span></summary><div><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}{{end}}
-{{- with .Visual}}<div><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+{{- with .Visual}}{{if $.Verdict}}<details class="fold"><summary><span class="n">Defects named, {{len .}}</span></summary>{{end}}<div><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></div>{{if $.Verdict}}</details>{{end}}{{end}}
 {{- with trim .VerifyLog}}<details class="fold"{{if not $.Passed}} open{{end}}><summary><span class="n">Check output</span></summary><pre>{{.}}</pre></details>{{end}}
 {{- if .DiffPatch}}<details class="fold"><summary><span class="n">Diff <span class="muted">{{plural .Diff.Files "file"}}, +{{.Diff.Added}} −{{.Diff.Removed}}</span></span></summary>{{patch .DiffPatch}}</details>{{end}}
 {{- if .Reviewed}}<details class="fold"><summary><span class="n">Review, {{plural (len .Findings) "finding"}}</span></summary><div>{{with .Findings}}<ul>{{range .}}<li><code>{{.File}}{{with .Line}}:{{.}}{{end}}</code> {{.Severity}}<br>{{.Summary}}</li>{{end}}</ul>{{else}}none{{end}}</div></details>

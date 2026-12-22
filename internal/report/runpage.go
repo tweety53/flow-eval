@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"html/template"
+	"slices"
 
 	"github.com/tweety53/flow-eval/internal/cases"
 	"github.com/tweety53/flow-eval/internal/prompts"
@@ -15,6 +16,7 @@ type runPage struct {
 	Title         string
 	Cases         []runCase // shadows the stored ones
 	Judged        bool
+	VerdictOnly   string // the note on a run with such trials
 	Time          string // average per trial
 	ReportedModel string
 }
@@ -29,18 +31,21 @@ type runCase struct {
 
 type trialView struct {
 	store.Trial
-	Verdict *verdictView // nil when no judge graded the trial
+	Verdict *verdictView // nil when the trial's defects were not graded
 }
 
 // newRunPage prepares d for display. Defects are named from the case's current labels.
 func newRunPage(d store.RunDetail, casesRoot string) runPage {
 	page := runPage{
-		RunDetail: d, Title: runTitle(d.Summary), Time: wallSeconds(trialMS(d.Summary.AvgWallMS, d.Summary.ValidTrials, d.Trials)), Judged: d.Summary.Role == _judgeRole,
+		RunDetail: d, Title: runTitle(d.Summary), Time: wallSeconds(trialMS(d.Summary.AvgWallMS, d.Summary.ValidTrials, d.Trials)), Judged: judged(d.Summary.Run),
 		ReportedModel: reportedModel(d.Summary.Harness, d.Trials),
+	}
+	if slices.ContainsFunc(d.Trials, verdictOnly) {
+		page.VerdictOnly = _verdictOnlyNote
 	}
 	labels := map[caseKey]cases.ReviewDefect{} // by case and defect id
 	if page.Judged {
-		labels = loadDefects(casesRoot, d.Summary.CaseKind)
+		labels = loadDefects(casesRoot, d.Summary.CaseKind, d.Summary.Role)
 	}
 	trials := map[string][]store.Trial{}
 	for _, t := range d.Trials {
@@ -104,7 +109,7 @@ var runTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("run").Parse(
 {{template "header" header "run" .Summary.CaseKind}}
 <h1>{{.Title}}</h1>
 <p class="lead">{{capitalize .Summary.CaseKind}} {{.Summary.Role}} cases, {{if .Summary.FlowRole}}flow ({{.Summary.FlowRole}}){{else}}no flow{{end}}, {{shortTime .Summary.StartedAt}}.
-{{if .Summary.Interrupted}} <span class="warn">Interrupted.</span>{{end}}</p>
+{{if .Summary.Interrupted}} <span class="warn">Interrupted.</span>{{end}}{{with .VerdictOnly}} <span class="warn">{{.}}</span>{{end}}</p>
 <dl class="keys"><div><dt>Average score</dt><dd>{{scoreOf .Summary.MeanScore .Summary.ValidTrials}}{{if .Summary.ValidTrials}} <span class="muted">of 100</span>{{end}}</dd></div>
 <div><dt>Time per trial</dt><dd>{{.Time}}</dd></div>
 <div><dt>Model price</dt><dd>{{money .Summary.TotalCostUSD}} <span class="muted">in total</span></dd></div></dl>
@@ -114,17 +119,17 @@ var runTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("run").Parse(
 {{- range $case := .Cases}}
 <details class="run" id="case-{{.CaseID}}"><summary class="g one"><span class="n"><b>{{.CaseID}}</b> {{if not .ValidTrials}}<span class="warn">not scored</span>{{else if eq .Passes .ValidTrials}}<span class="better">passed</span>{{else if .Passes}}<span class="worse">{{.Passes}}/{{.ValidTrials}} passed</span>{{else}}<span class="worse">failed</span>{{end}}
 {{- with .Reason}}<span class="line small muted">{{.}}</span>{{end}}</span><div>{{scoreOf .MeanScore .ValidTrials}}<div class="small muted">{{.Time}} · {{money .TotalCostUSD}}</div></div></summary><div class="in body">
-{{- if gt (len .Trials) 1}}<p class="small muted">All trials: {{with judgeCost $run.Role .Cost}}judge {{.}} · {{end}}{{tok .InputTokens}} in / {{tok .OutputTokens}} out · {{activity .Totals}}</p>{{end}}
+{{- if gt (len .Trials) 1}}<p class="small muted">All trials: {{with judgeCost $run.Run .Cost}}judge {{.}} · {{end}}{{tok .InputTokens}} in / {{tok .OutputTokens}} out · {{activity .Totals}}</p>{{end}}
 {{- range $trial := .Trials}}
 {{- if gt (len $case.Trials) 1}}<h3>Trial {{.TrialNum}}: {{if .InfraError}}<span class="warn">not scored</span>{{else}}{{if .Passed}}passed{{else}}<span class="worse">failed</span>{{end}}, score {{printf "%.1f" .Score}}{{end}}</h3>{{end}}
-{{- with .Verdict}}<h3 class="minor">Judge verdict <span class="muted">({{judgeName $run.Run}})</span></h3>
+{{- with .Verdict}}<h3 class="minor">{{if and (eq $run.Role "visual") (not (judgeLine $trial.Cost))}}Grade <span class="muted">(no judge needed)</span>{{else}}Judge verdict <span class="muted">({{judgeName $run.Run}})</span>{{end}}</h3>
 <dl class="verdict"><dt>Found</dt><dd>{{if .Found}}{{template "defects" .Found}}{{else if .Missed}}none{{else}}no defects to find{{end}}</dd>
 <dt>Missed</dt><dd>{{template "defects" .Missed}}</dd>
 <dt>False positives</dt><dd>{{range .FalsePositives}}<div>{{.}}</div>{{else}}none{{end}}</dd>
 <dt>Summary</dt><dd>{{template "long" $trial.Summary}}</dd></dl>
 {{- else}}{{template "long" .Summary}}{{end}}
 {{- if .Error}}<pre>{{.Error}}</pre>{{end}}
-<p class="small muted">{{sec .WallMS}} · {{money .CostUSD}}{{with judgeCost $run.Role .Cost}} · judge {{.}}{{end}} · {{tok .InputTokens}} in / {{tok .OutputTokens}} out · {{activity .Totals}}</p>
+<p class="small muted">{{sec .WallMS}} · {{money .CostUSD}}{{with judgeCost $run.Run .Cost}} · judge {{.}}{{end}} · {{tok .InputTokens}} in / {{tok .OutputTokens}} out · {{activity .Totals}}</p>
 {{- with .Calls}}<details class="fold"><summary><span class="n">Tool calls ({{len .}})</span></summary><div>
 {{- range $i, $call := .}}<details class="fold"><summary><span class="n">{{inc $i}}. {{.Name}} <span class="muted small">{{callTime .MS}} · {{truncate .Input 100}}</span></span></summary><div><h3 class="minor">Input</h3><pre>{{.Input}}</pre><h3 class="minor">Output</h3>{{if .Output}}<pre>{{.Output}}</pre>{{else}}<p class="muted small">none</p>{{end}}</div></details>{{end}}</div></details>{{end}}
 {{- template "raw" .Trial}}
@@ -132,7 +137,7 @@ var runTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("run").Parse(
 {{- end}}
 <h2>Details</h2>
 <details class="fold"><summary><span class="n">{{if .Judged}}Judge, tokens{{else}}Tokens{{end}}, turns and model</span></summary><dl class="verdict">
-{{- if .Judged}}<dt>Judge price</dt><dd>{{judgeCost .Summary.Role .Summary.Cost}} <span class="muted">{{judgeName .Summary.Run}} · {{.Summary.JudgeHarness}}</span></dd>{{end}}
+{{- if .Judged}}<dt>Judge price</dt><dd>{{judgeCost .Summary.Run .Summary.Cost}} <span class="muted">{{judgeName .Summary.Run}} · {{.Summary.JudgeHarness}}</span></dd>{{end}}
 <dt>Tokens</dt><dd>{{tok .Summary.TotalTokens}} <span class="muted">{{tok .Summary.TotalInputTokens}} in · {{tok .Summary.TotalOutputTokens}} out · {{tokens .Totals}}</span></dd>
 <dt>Turns</dt><dd>{{count .Totals.Turns}} <span class="muted">{{counted .Totals.ToolCalls "tool call"}}{{if .Totals.Incomplete}}, some trials not fully recorded{{end}}</span></dd>
 <dt>Time of all trials</dt><dd>{{times .Totals}}</dd>

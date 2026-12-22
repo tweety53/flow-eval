@@ -11,9 +11,24 @@ import (
 )
 
 const (
-	_judgeRole = "review" // the only role graded by a judge
-	_judgeNote = "Price leaves out the judge."
+	_judgeNote       = "Price leaves out the judge."
+	_verdictOnlyNote = "Some visual results count the verdict alone, from before the defects named were graded: they are not comparable with newer ones."
 )
+
+// judged reports whether a judge graded r. Visual runs from before their defects were graded name none.
+func judged(r store.Run) bool {
+	return r.Role == "review" || r.Role == "visual" && r.JudgeModel != ""
+}
+
+// verdictOnly reports whether t is a visual trial that passed on its verdict, with the defects it
+// named left ungraded.
+func verdictOnly(t store.Trial) bool {
+	if !t.Passed || t.DetailsJSON == "" {
+		return false
+	}
+	var d grade.VisualDetails
+	return json.Unmarshal([]byte(t.DetailsJSON), &d) == nil && d.VerdictOnly()
+}
 
 // judgeLine is the judge's price as the history shows it, "" when no judge was paid.
 func judgeLine(c store.Cost) string {
@@ -23,9 +38,9 @@ func judgeLine(c store.Cost) string {
 	return ""
 }
 
-// judgeCost is the judge's price in full, "" for a role without a judge.
-func judgeCost(role string, c store.Cost) string {
-	if role != _judgeRole {
+// judgeCost is the judge's price in full, "" for a run without a judge.
+func judgeCost(r store.Run, c store.Cost) string {
+	if !judged(r) {
 		return ""
 	}
 	return knownPart(c, money)
@@ -50,16 +65,16 @@ func judgeName(r store.Run) string {
 
 func money(v float64) string { return fmt.Sprintf("$%.4f", v) }
 
-// verdictView is a judge's verdict on one review.
+// verdictView is how the defects one trial reported were graded.
 type verdictView struct {
 	Found, Missed  []cases.ReviewDefect
 	FalsePositives []string
 }
 
-// loadDefects reads the labelled defects of a kind's review cases. What cannot be read is left out,
+// loadDefects reads the labelled defects of a kind's cases in a role that has them. What cannot be read is left out,
 // so a deleted or broken case shows its defect ids alone.
-func loadDefects(casesRoot, kind string) map[caseKey]cases.ReviewDefect {
-	all, invalid, err := cases.LoadAll(casesRoot, kind, _judgeRole)
+func loadDefects(casesRoot, kind, role string) map[caseKey]cases.ReviewDefect {
+	all, invalid, err := cases.LoadAll(casesRoot, kind, role)
 	if err != nil {
 		slog.Warn("defect labels not loaded", "err", err)
 		return nil
@@ -73,7 +88,7 @@ func loadDefects(casesRoot, kind string) map[caseKey]cases.ReviewDefect {
 func readDefects(all []cases.Case) map[caseKey]cases.ReviewDefect {
 	out := map[caseKey]cases.ReviewDefect{}
 	for _, c := range all {
-		labels, err := cases.LoadReviewLabels(c.Dir)
+		labels, err := labelsOf(c)
 		if err != nil {
 			slog.Warn("defect labels not loaded", "case", c.ID, "err", err)
 			continue
@@ -85,13 +100,26 @@ func readDefects(all []cases.Case) map[caseKey]cases.ReviewDefect {
 	return out
 }
 
+// labelsOf reads the labelled defects of a review or visual case.
+func labelsOf(c cases.Case) (cases.ReviewLabels, error) {
+	if c.Role != "visual" {
+		return cases.LoadReviewLabels(c.Dir)
+	}
+	labels, err := cases.LoadVisualLabels(c.Dir)
+	return labels.Numbered(), err
+}
+
+// newVerdict reads how t's defects were graded, nil when they were not.
 func newVerdict(t store.Trial, labels map[caseKey]cases.ReviewDefect) *verdictView {
 	if t.DetailsJSON == "" {
 		return nil
 	}
-	var out grade.ReviewJudgeOutput
+	var out grade.VisualDetails // holds a review's grade too
 	if err := json.Unmarshal([]byte(t.DetailsJSON), &out); err != nil {
 		slog.Warn("judge verdict not readable", "run", t.RunID, "case", t.CaseID, "err", err)
+		return nil
+	}
+	if out.ReviewJudgeOutput == nil {
 		return nil
 	}
 	named := func(ids []string) []cases.ReviewDefect {

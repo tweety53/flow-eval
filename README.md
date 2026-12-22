@@ -36,7 +36,7 @@ go build -o flow-eval ./cmd/flow-eval
 
 | Command | Purpose |
 |---|---|
-| `run` | Execute the cases of `--cases-kind generic\|prod\|all` (default `generic`) against `--harness claude\|agy` and store results + runtime prompt snapshots in SQLite. One command is one launch: it records every suite, first without flow (the basic prompts) and then with flow (`review-primary`, `implementer`, `visual-verify`). `--role impl\|review\|visual` narrows it to one suite, `--cases` to some cases, `--flow` to the flow side, and `--flow=false` to the basic side. `--flow-role <name>` (`implementer`, `review-primary`, `review-test-proof` or `visual-verify`) and `--prompt <path>` run one side of the suite named by `--role`. `/flow` prompts are captured live from `--agents ../agents` at run time and saved verbatim. Review cases are graded by a judge model (`--judge-harness`, `--judge-model`, `--judge-effort`; default `claude`, `sonnet`, `low`), stored with the run. A cancelled launch keeps what it scored and is marked interrupted. |
+| `run` | Execute the cases of `--cases-kind generic\|prod\|all` (default `generic`) against `--harness claude\|agy` and store results + runtime prompt snapshots in SQLite. One command is one launch: it records every suite, first without flow (the basic prompts) and then with flow (`review-primary`, `implementer`, `visual-verify`). `--role impl\|review\|visual` narrows it to one suite, `--cases` to some cases, `--flow` to the flow side, and `--flow=false` to the basic side. `--flow-role <name>` (`implementer`, `review-primary`, `review-test-proof` or `visual-verify`) and `--prompt <path>` run one side of the suite named by `--role`. `/flow` prompts are captured live from `--agents ../agents` at run time and saved verbatim. Review cases, and the defects named in visual ones, are graded by a judge model (`--judge-harness`, `--judge-model`, `--judge-effort`; default `claude`, `sonnet`, `low`), stored with the run. A cancelled launch keeps what it scored and is marked interrupted. |
 | `list` | List recorded runs with case kind, pass rate, mean score, model cost, judge cost, and average wall time. Supports `--cases-kind`, `--role` and `--json`. |
 | `show <run-id>` | Print structured run summary, the judge and its cost, and per-case results, with the run's turns, tool calls, cached and thinking tokens, time split and exact model. Supports `--json`, which holds every trial's tool calls. |
 | `diff <base> <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Refuses runs of different roles or case kinds. Exits `0` (same/improved), `1` (regressed), or `2` (error, no shared or no scored cases, or `--strict` case mismatch). |
@@ -54,7 +54,7 @@ The Generic (`/`, the front page) and Prod (`/prod/summary`) pages answer which 
 
 - **Verdict**: of the models that pass the most cases with flow, the cheapest, with its price margin over the others that pass as many. When they all tie it says that quality cannot separate them. Only models with a flow result for every case that any model has run with flow are compared; the others are named with what they miss. There is no verdict with fewer than two such models, or when models tie and not every price of theirs is recorded.
 - **Table**: a "no flow" and a "flow" row per model, cheapest with flow first: cases passed, cases better or worse than without flow, and the average model price (without the judge's) and time per case. Time and price differences are shown from 20% up, and only differences of 20% or more are coloured. Flow is compared with no flow over the cases that have a result on both sides; the row says so when that leaves some out.
-- **Cases worth opening**: the cases some model or side did not pass with a full score, with the reason for the lowest one, linked to the case's page. For a review the reason is what the judge counted against it, such as "1 false positive"; its full words open on a click.
+- **Cases worth opening**: the cases some model or side did not pass with a full score, with the reason for the lowest one, linked to the case's page. For a review or a visual case the reason is what was counted against the defects it named, such as "1 false positive"; its full words open on a click.
 
 On a phone each model's rows stack, so that price and time stay on screen.
 
@@ -75,7 +75,7 @@ The Generic (`/history`) and Prod (`/prod`) pages show the same thing for their 
 `/cases/{kind}/{suite}/{id}` shows one case over time. Two selectors pick the case and the model with its effort; `?model=sonnet-5.6&effort=low` in the address does the same, on `/cases` too.
 
 - **Models**: `sonnet · low` holds every sonnet run, whether it was passed as `sonnet` or as an exact id. `sonnet-5.6 · low` holds the runs with a trial that reported 5.6, passed either way, and those passed as 5.6 that reported no model. A run passed as `sonnet` that recorded no exact version counts only for `sonnet`. `agy` never reports one, so its models have no exact choice. A model that has not run the case is marked "not run yet".
-- **What the case asks for**, folded under the title, also says what is expected: the diff and its labelled defects, the task and its checks, or the two images and the verdict.
+- **What the case asks for**, folded under the title, also says what is expected: the diff and its labelled defects, the task and its checks, or the two images, the verdict and the labelled defects.
 - **Charts**, shown as on the history page once there is a trend: passing is the share of a model's last 5 scored trials on that side; price and time are each run's own average per trial. With a model picked, each exact version of it has a dashed line. Runs of a custom prompt or another flow role are listed but not charted.
 - **Runs**: each result is compared with the previous one of the same model, however it was passed. Expanding a run shows each trial's outcome, output and tool calls, then, folded, its time, price, judge price, turns, tool calls, tokens and reported model per side, averaged over its trials.
 
@@ -91,12 +91,25 @@ A page shows the latest 200 launches.
 
 ### Judge
 
-Only review cases use a judge. Its verdict, model, effort and price are kept with the run:
+Review and visual cases use a judge, a model that matches the defects a trial named with the labelled ones. Its verdict, model, effort and price are kept with the run. The score is the F1 of the matched defects: it falls with each missed one and each false positive.
+
+| Case | Passes when |
+|---|---|
+| Review with defects | none is missed and at least half of what it named is right (precision 0.5) |
+| Review of a clean diff | nothing is named; each false positive takes 40 points |
+| Visual, `mismatch` | the verdict is right, at least half of the labelled defects are matched, and precision is at least 0.5 |
+| Visual, `match` | the verdict is right and no defect is named; each one named takes 40 points |
+
+A visual case passes with some defects missed because it can have many small ones. A wrong visual verdict scores 0. The judge is called, and paid, only for a visual trial that rightly says `mismatch` and names something.
+
+**Visual results from before this grading** counted the verdict alone, so naming none of the right defects still scored 100. They are kept as they were and are not comparable with newer ones. The history and case pages never mark a result better or worse than one graded the other way. The summary, history, case, run and compare pages and `diff` say so where they show such results, but health, the charts, the summary's verdict and the deltas of `diff` still count them until the cases are run again. An old result is not affected when its verdict was wrong, or when it rightly said `match` and named nothing.
+
 
 - **Prices**: a cost is the model's own, on the charts and in every comparison too. The judge's is shown beside it, on the history rows, in an expanded run of a case, on the run page, and in `list` and `show`.
 - **Failed judge calls**: a judge call that fails without reporting its price is "not recorded", never $0; a total with one shows the known part.
 - **Missing tests**: an accurate finding that only reports missing tests counts neither as a match nor as a false positive, unless an expected label is itself about missing tests. One claiming tests are missing when the diff has them is a false positive.
-- **Verdict**: on the run page, each graded review trial lists the defects the review found and missed, its false positives, and the judge's summary. Defects are described from the case's current `labels.json`; one no longer there shows only its id.
+- **Visual differences that are not defects**: the judge does not see the images. It gets the labels and the case's description; what the description calls test data or state counts neither as a match nor as a false positive.
+- **Verdict**: on the run page, each graded trial lists the defects it found and missed, its false positives, and the judge's summary. Defects are described from the case's current `labels.json`; one no longer there shows only its id. Visual defects are numbered D1, D2 and so on by their place in that file.
 
 In `--json` and the API, `cost_usd` and `total_cost_usd` are the model's cost and `judge_cost_usd` the judge's. `judge_cost_unknown: true` marks a failed judge call without a price; `judge_cost_usd` then holds only the known part.
 

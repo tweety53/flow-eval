@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,6 +138,106 @@ func TestPages_ShowTheJudge(t *testing.T) {
 	}
 }
 
+func TestPages_GradeVisualDefects(t *testing.T) {
+	root := t.TempDir()
+	writeCase(t, root, "visual", "chip", map[string]string{
+		"mockup.png": "m", "capture.png": "c", "labels.json": `{"verdict":"mismatch","defects":[{"summary":"no border"},{"summary":"shifted down"}]}`,
+	})
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for i, r := range []struct {
+		id, judge string
+		trial     store.Trial
+	}{
+		{"old", "", store.Trial{Passed: true, Score: 100, Summary: "correct verdict: mismatch", DetailsJSON: `{"verdict":"mismatch","defects":["x"]}`}},
+		{"new", "opus", store.Trial{Passed: true, Score: 50, JudgeCostUSD: 0.25, Summary: "half of it",
+			DetailsJSON: `{"verdict":"mismatch","defects":["border gone","odd icon"],"matched":["D1"],"missed":["D2"],"false_positives":["odd icon"],"summary":"half of it"}`}},
+		{"newer", "opus", store.Trial{Summary: "false pass", DetailsJSON: `{"verdict":"match"}`}},
+	} {
+		run := store.Run{ID: r.id, Role: "visual", Harness: "claude", Model: "haiku", Effort: "low", K: 1, StartedAt: _day.AddDate(0, 0, i)}
+		if r.judge != "" {
+			run.JudgeHarness, run.JudgeModel, run.JudgeEffort = "claude", r.judge, "high"
+		}
+		createRun(t, st, run)
+		r.trial.RunID, r.trial.CaseID, r.trial.TrialNum, r.trial.CostUSD = r.id, "chip", 1, 0.5
+		if err := st.RecordTrial(t.Context(), r.trial); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewHandler(st, root)
+	const path = "/cases/generic/visual/chip"
+	for _, tc := range []struct {
+		path         string
+		want, unwant []string
+	}{
+		{"/runs/new", []string{
+			"missed 1 of 2 defects, 1 false positive", "Judge verdict (opus high)", "judge $0.2500",
+			"Found D1 no border Missed D2 shifted down False positives odd icon Summary half of it",
+		}, []string{_verdictOnlyNote}},
+		{"/runs/old", []string{"correct verdict: mismatch", _verdictOnlyNote}, []string{"Judge"}},
+		{"/runs/newer", []string{"false pass"}, []string{"Judge verdict", _verdictOnlyNote}},
+		{path, []string{"D1, no border", _verdictOnlyNote, _judgeNote}, nil},
+		{path + "/runs/new", []string{"Said mismatch, expected mismatch, Found D1, Missed D2 , 1 false positive", "Judge: half of it", "Defects named, 2 border gone odd icon", "Judge price $0.250"}, nil},
+		{path + "/runs/old", []string{"defects not graded", "Judge price not judged"}, nil},
+		{"/history", []string{_verdictOnlyNote}, nil},
+		{"/history?suite=visual", []string{_verdictOnlyNote}, nil},
+		{"/diff?base=old&cand=new", []string{_verdictOnlyNote}, nil},
+		{"/diff?base=new&cand=newer", nil, []string{_verdictOnlyNote}},
+		{"/", nil, []string{_verdictOnlyNote}}, // the latest result is a graded one
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			page := text(get(t, h, tc.path))
+			for _, want := range tc.want {
+				if !strings.Contains(page, want) {
+					t.Errorf("page misses %q:\n%s", want, page)
+				}
+			}
+			for _, unwant := range tc.unwant {
+				if strings.Contains(page, unwant) {
+					t.Errorf("page shows %q:\n%s", unwant, page)
+				}
+			}
+		})
+	}
+
+	var diff strings.Builder
+	d, err := st.DiffRuns(t.Context(), "old", "new", store.DefaultDiffMargin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	WriteRunDiff(&diff, d)
+	if !strings.Contains(diff.String(), _verdictOnlyNote) {
+		t.Errorf("diff does not say the runs were graded apart:\n%s", diff.String())
+	}
+}
+
+func TestVerdictOnlyResults_AreMarkedAndNotComparedWithGradedOnes(t *testing.T) {
+	old, graded := trial("a", 100), trial("a", 40)
+	old.DetailsJSON = `{"verdict":"mismatch","defects":["x"]}`
+	graded.DetailsJSON = `{"verdict":"mismatch","defects":["x"],"matched":["D1"],"missed":["D2"],"false_positives":[],"summary":"s"}`
+	all := visualCases("a")
+	launches := newHistory([]store.Launch{
+		visualRun("1", "sonnet", 0, "", old), visualRun("2", "sonnet", 1, "", old),
+		visualRun("3", "sonnet", 2, "", graded), visualRun("4", "sonnet", 3, "", trial("a", 100)),
+	}, all)
+	var got []cellStatus
+	for _, l := range launches {
+		got = append(got, l.cells[noFlow][caseKey{"visual", "a"}].status)
+	}
+	if want := []cellStatus{statusFirst, statusSame, statusFirstFail, statusBetter}; !slices.Equal(got, want) {
+		t.Errorf("statuses = %v, want %v", got, want)
+	}
+	for n, want := range map[int]bool{2: true, 3: false} { // by whose result is the latest
+		note := newSummaryPage("generic", all, launches[:n]).Roles[0].Verdict.Note
+		if strings.Contains(note, _verdictOnlyNote) != want {
+			t.Errorf("after %d launches the summary says %q", n, note)
+		}
+	}
+}
+
 func TestJudgeCost_SaysWhatIsUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -151,7 +252,7 @@ func TestJudgeCost_SaysWhatIsUnknown(t *testing.T) {
 			if got := judgeLine(tc.cost); got != tc.line {
 				t.Errorf("line = %q, want %q", got, tc.line)
 			}
-			if got := judgeCost("review", tc.cost); got != tc.full {
+			if got := judgeCost(store.Run{Role: "review"}, tc.cost); got != tc.full {
 				t.Errorf("cost = %q, want %q", got, tc.full)
 			}
 		})
@@ -185,7 +286,7 @@ func TestLoadDefects_LogsAnInvalidCase(t *testing.T) {
 	before := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	t.Cleanup(func() { slog.SetDefault(before) })
-	loadDefects(root, "generic")
+	loadDefects(root, "generic", "review")
 	if !strings.Contains(log.String(), "broken") {
 		t.Errorf("log = %q, want the invalid case named", log.String())
 	}

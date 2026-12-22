@@ -125,7 +125,7 @@ func prepare(cfg Config, launchID string, started time.Time, n int) (*prepared, 
 		requested = append(requested, c.ID)
 	}
 	var judge grade.JudgeIdentity
-	if cfg.Role == "review" && cfg.Judge != nil {
+	if cfg.Role != "impl" && cfg.Judge != nil {
 		judge = cfg.Judge.Identity()
 	}
 	return &prepared{cfg: cfg, tmpl: tmpl, run: store.Run{
@@ -263,7 +263,7 @@ func runTrial(ctx context.Context, cfg Config, tmpl *template.Template, runID st
 	case "review":
 		g, err = grade.GradeReview(gradeCtx, c, resp.Text, cfg.Judge)
 	case "visual":
-		g, err = grade.GradeVisual(c, resp.Text)
+		g, err = grade.GradeVisual(gradeCtx, c, resp.Text, cfg.Judge)
 	default:
 		err = fmt.Errorf("unsupported role %q", c.Role)
 	}

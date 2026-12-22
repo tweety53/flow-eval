@@ -471,8 +471,11 @@ func (p *casePage) fillCharts(runs []*caseRun, options []modelOption, picked *mo
 	}
 	p.Charts, p.Trend = drawSides(launches, out, "trial")
 	p.Latest = newLatest(out, "trial")
-	if p.Case.Role == _judgeRole {
+	if p.Case.Role != "impl" {
 		p.Judge = _judgeNote
+	}
+	if anyVerdictOnly(launches, "") {
+		p.Judge += " " + _verdictOnlyNote
 	}
 }
 
@@ -510,7 +513,7 @@ var caseTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("case").Func
 <h2 class="minor">Diff under review</h2>{{patch $.About.Diff}}{{end}}
 {{- if .About.Task}}<h2 class="minor">Checks</h2><ul>{{range .Case.Verify}}<li><code>{{.}}</code></li>{{end}}{{with .About.HeldOut}}<li>Held-out tests: <code>{{join . ", "}}</code></li>{{end}}</ul><h2 class="minor">Task</h2><pre>{{.About.Task}}</pre>{{end}}
 {{- with .About.Visual}}<div class="shots"><figure><img src="{{$.Path}}/mockup.png" alt="Mockup image"><figcaption class="small muted">Mockup</figcaption></figure><figure><img src="{{$.Path}}/capture.png" alt="Capture image"><figcaption class="small muted">Capture</figcaption></figure></div>
-<h2 class="minor">Expected verdict: {{.Verdict}}</h2>{{with .Defects}}<ul>{{range .}}<li>{{.Summary}}</li>{{end}}</ul>{{end}}{{end}}</div></details>
+<h2 class="minor">Expected verdict: {{.Verdict}}</h2>{{with .Numbered.Defects}}<ul>{{range .}}<li>{{.ID}}, {{.Summary}}</li>{{end}}</ul>{{end}}{{end}}</div></details>
 {{- if .Rows}}
 {{- if .Trend}}
 <div id="chart" class="two">

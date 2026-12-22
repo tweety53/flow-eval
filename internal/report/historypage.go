@@ -21,12 +21,13 @@ type historyPage struct {
 	Sides  [sides]string
 
 	// Head and Charts are empty while nothing is scored.
-	Head   *headView
-	Charts []chartView
-	Trend  bool        // the charts have something to show
-	Latest []latestRow // shown instead of a suite's charts
-	Judge  string      // says whose price the charts show; "" while they show none
-	Rows   []rowView
+	Head        *headView
+	Charts      []chartView
+	Trend       bool        // the charts have something to show
+	Latest      []latestRow // shown instead of a suite's charts
+	Judge       string      // says whose price the charts show; "" while they show none
+	VerdictOnly string      // the note on charts that hold such results
+	Rows        []rowView
 
 	Empty *emptyView // set instead of all of the above while there is no run
 }
@@ -225,6 +226,9 @@ func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, options [
 		p.Head.NoFlow = wholePercent(v)
 	}
 
+	if anyVerdictOnly(launches, p.Suite) {
+		p.VerdictOnly = _verdictOnlyNote
+	}
 	if p.Suite == "" {
 		drawn := []chartLine{total}
 		health := panel{name: "Health", w: 560, h: 180, padRight: 24, dateGap: 60, dates: true, axis: percentAxis(drawn), format: wholePercent}
@@ -520,7 +524,7 @@ var historyTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("history"
 <div id="chart" class="{{if .Suite}}two{{else}}one{{end}}">
 {{- template "charts" .Charts}}</div>
 {{- else}}{{template "latest" .Latest}}{{end}}
-{{- if .Charts}}<p class="small muted">{{if not .Trend}}{{if .Suite}}{{template "notrend"}}{{else}}The chart appears once there are scored runs on two different days.{{end}} {{end}}Passing counts the latest result of each case{{if not .Suite}}, per model, with and without flow{{end}}. A partial run updates only the cases it ran.{{with .Judge}} {{.}}{{end}}</p>{{end}}
+{{- if .Charts}}<p class="small muted">{{if not .Trend}}{{if .Suite}}{{template "notrend"}}{{else}}The chart appears once there are scored runs on two different days.{{end}} {{end}}Passing counts the latest result of each case{{if not .Suite}}, per model, with and without flow{{end}}. A partial run updates only the cases it ran.{{with .Judge}} {{.}}{{end}}{{with .VerdictOnly}} {{.}}{{end}}</p>{{end}}
 <div id="tip"></div>
 <h2>Runs</h2>
 <div class="g cols"><span>Newest first</span>{{range .Sides}}<span>{{.}}: cases passed</span>{{end}}</div>

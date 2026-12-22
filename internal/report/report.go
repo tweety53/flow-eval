@@ -40,7 +40,7 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t%s\t%s\t%s\t%.1fs\n",
 			r.ID, r.CaseKind, r.Role, fr, r.Model, r.Effort,
 			r.Passes, r.ValidTrials, r.PassRate*100,
-			r.MeanScore, money(r.TotalCostUSD), cmp.Or(judgeCost(r.Role, r.Cost), "-"), formatTokens(r.TotalTokens), float64(r.AvgWallMS)/1000)
+			r.MeanScore, money(r.TotalCostUSD), cmp.Or(judgeCost(r.Run, r.Cost), "-"), formatTokens(r.TotalTokens), float64(r.AvgWallMS)/1000)
 	}
 	tw.Flush()
 }
@@ -59,8 +59,8 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 		fmt.Fprintf(w, "Flow:     %s\n", s.FlowRole)
 	}
 	fmt.Fprintf(w, "Prompt:   %s (%s)\n", s.PromptName, shortHash(s.PromptHash))
-	if s.Role == _judgeRole {
-		fmt.Fprintf(w, "Judge:    %s · %s  |  cost %s\n", judgeName(s.Run), s.JudgeHarness, judgeCost(s.Role, s.Cost))
+	if judged(s.Run) {
+		fmt.Fprintf(w, "Judge:    %s · %s  |  cost %s\n", judgeName(s.Run), s.JudgeHarness, judgeCost(s.Run, s.Cost))
 	}
 	fmt.Fprintf(w, "Summary:  pass %d/%d (%.0f%%)  |  score %.1f  |  cost %s  |  avg wall %.1fs  |  tokens %s (%s in / %s out)\n",
 		s.Passes, s.ValidTrials, s.PassRate*100, s.MeanScore, money(s.TotalCostUSD), float64(s.AvgWallMS)/1000,
@@ -80,7 +80,7 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%.1f\t%s\t%s\t%s\t%.1fs\t%s\n",
 			icon, c.CaseID, c.Passes, c.ValidTrials, c.MeanScore,
-			money(c.TotalCostUSD), cmp.Or(judgeCost(s.Role, c.Cost), "-"), formatTokens(c.TotalTokens), float64(c.AvgWallMS)/1000, truncate(c.Summary, 72))
+			money(c.TotalCostUSD), cmp.Or(judgeCost(s.Run, c.Cost), "-"), formatTokens(c.TotalTokens), float64(c.AvgWallMS)/1000, truncate(c.Summary, 72))
 	}
 	tw.Flush()
 }
@@ -105,6 +105,9 @@ func WriteRunDiff(w io.Writer, d store.RunDiff) {
 	}
 	fmt.Fprintf(w, "  Delta: score %+.1f  |  pass %+.0f%%  |  cost %s  |  tokens %s  |  avg wall %+.1fs  (across %d shared cases)\n",
 		d.ScoreDelta, d.PassRateDelta*100, signedMoney(d.CostDeltaUSD), signedTokens(d.TokensDelta), float64(d.WallMSDelta)/1000, len(d.Cases))
+	if gradedApart(d) {
+		fmt.Fprintf(w, "  Note: %s\n", _verdictOnlyNote)
+	}
 	if len(d.OnlyInBase) > 0 {
 		fmt.Fprintf(w, "  Only in base: %s\n", strings.Join(d.OnlyInBase, ", "))
 	}
