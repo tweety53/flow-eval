@@ -5,6 +5,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -63,7 +64,7 @@ func TestSummary_Verdict(t *testing.T) {
 			{"sonnet", "a", false, 100, 0.1, 10}, {"sonnet", "a", true, 100, 0.1, 10},
 			{"haiku", "a", false, 100, 0.01, 10}, {"haiku", "a", true, 100, 0.01, 20},
 			{"opus", "a", false, 100, 0.2, 10}, {"opus", "a", true, 100, 0.2, 10},
-		}, []string{"Use haiku: same result, 10–20× cheaper", "Every setup passes the only case, so quality cannot separate them.", signal,
+		}, []string{"Use haiku: same result, 10–20× cheaper", "Every setup passes the only case, so quality cannot separate them.", "One run of one case: an early signal, not proof.",
 			"haiku with flow is the slowest.", "20 s +100%", "Every result is perfect."}, nil},
 		{"the cheapest of the best, not of all", []string{"a", "b"}, []result{
 			{"haiku", "a", true, 100, 0.01, 10}, {"haiku", "b", true, 0, 0.01, 10},
@@ -88,11 +89,11 @@ func TestSummary_Verdict(t *testing.T) {
 			{"sonnet", "a", true, 100, 0.1, 10}, {"sonnet", "b", true, 100, 0.1, 10},
 		}, []string{"No verdict yet: only sonnet has run every case with flow"}, []string{"Use "}},
 		{"only one model", []string{"a"}, []result{{"haiku", "a", true, 100, 0.01, 10}},
-			[]string{"No verdict yet: only haiku has run with flow", "It passes 1 of 1.", "not run yet"}, []string{"Use "}},
+			[]string{"No verdict yet: only haiku has run with flow", "It passes the only case.", "not run yet"}, []string{"Use "}},
 		{"no flow result", []string{"a"}, []result{{"haiku", "a", false, 100, 0.01, 10}},
 			[]string{"No verdict yet: nothing has run with flow"}, []string{"Use ", "NaN"}},
 		{"nothing passes", []string{"a"}, []result{{"haiku", "a", true, 0, 0.01, 10}, {"sonnet", "a", true, 0, 0.1, 10}},
-			[]string{"No model passes a case with flow"}, []string{"Use "}},
+			[]string{"No model passes the only case with flow"}, []string{"Use "}},
 		{"a case nobody has run", []string{"a", "b"}, []result{{"haiku", "a", true, 100, 0.01, 10}, {"sonnet", "a", true, 100, 0.01, 10}},
 			[]string{"same result, same price", "1 case has no flow result yet."}, []string{"passes all 2"}},
 		{"the no-flow side failed a case flow did not run", []string{"a", "b"}, []result{
@@ -115,7 +116,7 @@ func TestSummary_Verdict(t *testing.T) {
 		{"no prices at all", []string{"a"}, []result{{"haiku", "a", true, 100, 0, 10}, {"opus", "a", true, 100, 0, 10}},
 			[]string{"No verdict yet: 2 models pass as many", "The prices of haiku and opus are not fully recorded."}, []string{"Use "}},
 		{"the best one has no price", []string{"a"}, []result{{"haiku", "a", true, 0, 0.01, 10}, {"opus", "a", true, 100, 0, 10}},
-			[]string{"Use opus: passes 1 of 1, the next best 0", "The price of opus is not fully recorded."}, []string{"It costs"}},
+			[]string{"Use opus: the only model that passes the case", "The price of opus is not fully recorded."}, []string{"It costs"}},
 		{"slowest only among the compared", []string{"a", "b"}, []result{
 			{"haiku", "a", true, 100, 0.01, 50}, {"haiku", "b", true, 100, 0.01, 50}, {"sonnet", "a", true, 100, 0.1, 10}, {"sonnet", "b", true, 100, 0.1, 10},
 			{"opus", "a", true, 100, 0.2, 300},
@@ -135,6 +136,116 @@ func TestSummary_Verdict(t *testing.T) {
 				if strings.Contains(page, unwant) {
 					t.Errorf("page shows %q:\n%s", unwant, page)
 				}
+			}
+		})
+	}
+}
+
+// kindsServer serves a generic review case, and a prod visual case with the given results. The generic
+// case fails wherever it runs, on models of its own.
+func kindsServer(t *testing.T, results ...result) http.Handler {
+	t.Helper()
+	root := t.TempDir()
+	writeCase(t, root, "review", "leak", map[string]string{"diff.patch": "+x\n", "labels.json": `{"defects":[]}`})
+	prod := filepath.Join(root, "prod", "visual", "days")
+	if err := os.MkdirAll(prod, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"case.json":  `{"id":"days","role":"visual","title":"Days","source":{"repo":"gymie"}}`,
+		"mockup.png": "png", "capture.png": "png", "labels.json": `{"verdict":"match"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(prod, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	record := func(run store.Run, r result) {
+		run.Harness, run.Model, run.Effort, run.K, run.StartedAt = "claude", r.model, "low", 1, _day
+		createRun(t, st, run)
+		tr := trial(r.caseID, r.score)
+		tr.RunID, tr.TrialNum, tr.CostUSD, tr.WallMS = run.ID, 1, r.usd, r.sec*1000
+		if err := st.RecordTrial(t.Context(), tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, model := range []string{"gen-a", "gen-b"} {
+		record(store.Run{ID: model, CaseKind: "generic", Role: "review", FlowRole: "review-primary"}, result{model, "leak", true, 0, 0.01, 10})
+	}
+	for i, r := range results {
+		run := store.Run{ID: fmt.Sprintf("p%d", i), CaseKind: "prod", Role: "visual"}
+		if r.flow {
+			run.FlowRole = "visual-verify"
+		}
+		record(run, r)
+	}
+	return NewHandler(st, root)
+}
+
+func TestSummary_KeepsKindsApart(t *testing.T) {
+	h := kindsServer(t, result{"haiku", "days", true, 0, 0.01, 10}, result{"opus", "days", true, 100, 0.1, 10})
+	for _, tc := range []struct {
+		path         string
+		want, unwant []string
+	}{
+		{"/", []string{"on generic cases", `id="review"`, `href="/cases/generic/review/leak"`, "gen-a", `<a href="/" aria-current="page">Generic</a><a href="/prod/summary">Prod</a>`},
+			[]string{`id="visual"`, `id="impl"`, "/cases/prod/", "haiku"}},
+		{"/prod/summary", []string{"on prod cases", `id="visual"`, `href="/cases/prod/visual/days"`, "opus", `<a href="/">Generic</a><a href="/prod/summary" aria-current="page">Prod</a>`,
+			`<a href="/prod/summary" aria-current="page">Summary</a><a href="/prod">History</a>`},
+			[]string{`id="review"`, `id="impl"`, "/cases/generic/", "gen-a"}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			page := get(t, h, tc.path)
+			for _, want := range tc.want {
+				if !strings.Contains(page, want) {
+					t.Errorf("page misses %q:\n%s", want, page)
+				}
+			}
+			for _, unwant := range tc.unwant {
+				if strings.Contains(page, unwant) {
+					t.Errorf("page shows %q", unwant)
+				}
+			}
+		})
+	}
+}
+
+func TestSummary_OfAKindWithoutResults(t *testing.T) {
+	if page := text(get(t, kindsServer(t), "/prod/summary")); !strings.Contains(page, "No results yet") || !strings.Contains(page, "--cases-kind prod") {
+		t.Errorf("page does not say how to run the prod cases:\n%s", page)
+	}
+	if page := text(get(t, caseServer(t), "/prod/summary")); !strings.Contains(page, "No prod cases yet") {
+		t.Errorf("page does not say there are no prod cases:\n%s", page)
+	}
+}
+
+func TestSummary_VerdictOnASingleCase(t *testing.T) {
+	const signal = "One run of one case: an early signal, not proof."
+	for _, tc := range []struct {
+		name    string
+		results []result
+		want    string
+	}{
+		{"every model passes", []result{{"haiku", "days", false, 0, 0.01, 10}, {"haiku", "days", true, 100, 0.01, 10}, {"opus", "days", true, 100, 0.1, 10}},
+			"Use haiku: same result, 10× cheaper Every model passes the only case with flow, so quality cannot separate them. " + signal},
+		{"one model passes", []result{{"haiku", "days", true, 0, 0.01, 10}, {"opus", "days", true, 100, 0.1, 10}},
+			"Use opus: the only model that passes the case It costs $0.100 per case, haiku $0.010. " + signal},
+		{"one model fails", []result{{"haiku", "days", true, 100, 0.01, 10}, {"opus", "days", true, 100, 0.1, 10}, {"sonnet", "days", true, 0, 0.05, 10}},
+			"Use haiku: same result as opus, 10× cheaper sonnet fails the only case. " + signal},
+		{"no model passes", []result{{"haiku", "days", true, 0, 0.01, 10}, {"opus", "days", true, 0, 0.1, 10}},
+			"No model passes the only case with flow " + signal},
+		{"only one model, which fails", []result{{"haiku", "days", true, 0, 0.01, 10}},
+			"No verdict yet: only haiku has run with flow It fails the only case. " + signal},
+		{"only one model with flow", []result{{"haiku", "days", true, 100, 0.01, 10}, {"opus", "days", false, 100, 0.1, 10}},
+			"No verdict yet: only haiku has run with flow It passes the only case. opus has not run with flow, so it is not compared. " + signal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if page := text(get(t, kindsServer(t, tc.results...), "/prod/summary")); !strings.Contains(page, tc.want) {
+				t.Errorf("page misses %q:\n%s", tc.want, page)
 			}
 		})
 	}

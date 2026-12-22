@@ -3,7 +3,6 @@ package report
 import (
 	"fmt"
 	"html/template"
-	"log/slog"
 	"math"
 	"net/http"
 	"slices"
@@ -118,13 +117,9 @@ func historyHandler(st *store.Store, casesRoot, kind string) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		all, invalid, err := cases.LoadAll(casesRoot, kind, "")
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		all, ok := loadCases(w, r, casesRoot, kind)
+		if !ok {
 			return
-		}
-		for _, problem := range invalid {
-			slog.WarnContext(r.Context(), "invalid case left out", "err", problem)
 		}
 		stored, err := st.History(r.Context(), store.HistoryFilter{Kind: kind, Limit: _historyLaunches})
 		if err != nil {
@@ -508,19 +503,17 @@ var historyTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("history"
 <title>flow-eval — {{.Kind}} cases</title>
 <style>` + pageCSS + `</style></head><body>
 {{template "header" header "history" .Kind}}
-{{- define "kinds"}}<nav class="tabs" aria-label="Case set"><a href="/history"{{if eq . "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq . "prod"}} aria-current="page"{{end}}>Prod</a></nav>{{end}}
 {{- with .Empty}}
-{{- if .Count}}<h1>{{plural .Count (printf "%s case" $.Kind)}}, not run yet</h1><p class="lead">Health and runs appear here after the first run.</p>{{template "kinds" $.Kind}}
+{{- if .Count}}<h1>{{plural .Count (printf "%s case" $.Kind)}}, not run yet</h1><p class="lead">Health and runs appear here after the first run.</p>{{template "kinds" header "history" $.Kind}}
 {{- range .Suites}}{{$suite := .Name}}
 <h2>{{.Name}} <span class="small muted">cases/{{$.Kind}}/{{.Name}}/</span></h2>
 <ul class="plainlist">{{range .Cases}}<li>{{.ID}}{{with .Source.Repo}} <span class="muted small">{{template "source" .}}</span>{{end}}</li>{{end}}</ul>
 {{- end}}
-{{- else if eq $.Kind "prod"}}<h1>No prod cases yet</h1><p class="lead">Cases you add from flow runs are saved in cases/prod/ and appear here. They never count towards generic health.</p>{{template "kinds" $.Kind}}
-{{- else}}<h1>No generic cases yet</h1><p class="lead">Cases saved in cases/generic/ appear here.</p>{{template "kinds" $.Kind}}{{end}}
+{{- else}}{{template "nocases" $.Kind}}{{template "kinds" header "history" $.Kind}}{{end}}
 {{- else}}
 {{- with .Head}}<h1>{{.Share}} of {{template "of" $}} pass</h1><p class="lead">{{template "since" .}}</p>
 {{- else}}<h1>No scored {{template "of" .}} yet</h1>{{end}}
-<div class="bar">{{template "kinds" .Kind}}
+<div class="bar">{{template "kinds" header "history" .Kind}}
 <nav class="tabs" aria-label="Role"><a href="{{home .Kind}}"{{if not .Suite}} aria-current="true"{{end}}>All roles</a>
 {{- range .Suites}}<a href="{{home $.Kind}}?suite={{.}}"{{if eq . $.Suite}} aria-current="true"{{end}}>{{.}}</a>{{end}}</nav></div>
 {{- if .Trend}}

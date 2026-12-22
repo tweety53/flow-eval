@@ -3,37 +3,28 @@ package report
 import (
 	"html/template"
 	"net/http"
-	"slices"
 
 	"github.com/tweety53/flow-eval/internal/cases"
 	"github.com/tweety53/flow-eval/internal/store"
 )
 
-// summaryHandler serves the front page: which model to use for each role, over the cases of both
-// kinds.
-func summaryHandler(st *store.Store, casesRoot string) http.HandlerFunc {
+// summaryHandler serves the summary of one case kind: which model to use for each role.
+func summaryHandler(st *store.Store, casesRoot, kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("suite") { // the history and its chart tabs were here once
+		if kind == cases.KindGeneric && r.URL.Query().Has("suite") { // the history and its chart tabs were here once
 			http.Redirect(w, r, "/history?"+r.URL.RawQuery, http.StatusFound)
 			return
 		}
-		all, ok := loadCases(w, r, casesRoot)
+		all, ok := loadCases(w, r, casesRoot, kind)
 		if !ok {
 			return
 		}
-		var stored []store.Launch
-		for _, kind := range cases.Kinds {
-			launches, err := st.History(r.Context(), store.HistoryFilter{Kind: kind, Limit: _historyLaunches})
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			stored = append(stored, launches...)
+		stored, err := st.History(r.Context(), store.HistoryFilter{Kind: kind, Limit: _historyLaunches})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
-		slices.SortStableFunc(stored, func(a, b store.Launch) int {
-			return a.Runs[0].StartedAt.Compare(b.Runs[0].StartedAt)
-		})
-		renderHTML(w, summaryTmpl, newSummaryPage(all, newHistory(stored, all)))
+		renderHTML(w, summaryTmpl, newSummaryPage(kind, all, newHistory(stored, all)))
 	}
 }
 
@@ -52,11 +43,15 @@ var summaryTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("summary"
 
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>flow-eval — summary</title>
+<title>flow-eval — {{.Kind}} summary</title>
 <style>` + pageCSS + summaryCSS + `</style></head><body>
-{{template "header" header "summary" ""}}
-<h1>Which model to use for each role</h1>
-{{- if .Roles}}<p class="lead">Every model runs the same cases twice: with the /flow prompts (flow) and with short basic ones (no flow).</p>{{end}}
+{{template "header" header "summary" .Kind}}
+{{- if .Count}}<h1>Which model to use for each role, on {{.Kind}} cases</h1>
+{{- if .Roles}}<p class="lead">Every model runs each case twice: with the /flow prompts (flow) and with a short basic one (no flow).</p>
+{{- else}}<p class="lead">No results yet. Run the {{.Kind}} cases with a model, and what to use for each role appears here:</p>
+<pre>./flow-eval run --model haiku --cases-kind {{.Kind}}</pre>{{end}}
+{{- else}}{{template "nocases" .Kind}}{{end}}
+{{template "kinds" header "summary" .Kind}}
 {{- range $role := .Roles}}
 <section aria-labelledby="{{.Name}}">
 <h2 id="{{.Name}}"><span class="role">{{.Name}}</span> {{.Verdict.Title}}</h2>
@@ -80,9 +75,6 @@ var summaryTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("summary"
 {{- end}}
 <p class="all"><a href="{{.All}}">{{if eq .Total 1}}See the {{.Name}} case{{else}}See all {{.Total}} {{.Name}} cases{{end}}</a></p>
 </section>
-{{- else}}
-<p class="lead">No results yet. Run the cases with a model, and what to use for each role appears here:</p>
-<pre>./flow-eval run --model haiku --cases-kind all</pre>
 {{- end}}
 </body></html>`))
 

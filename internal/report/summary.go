@@ -156,7 +156,7 @@ func newAdvice(models []modelResult, total int) adviceView {
 		limits += fmt.Sprintf(" %d cases have no flow result yet.", missing)
 	}
 	note := func(parts ...string) string {
-		return strings.Join(strings.Fields(strings.Join(append(parts, limits, signal(models)), " ")), " ")
+		return strings.Join(strings.Fields(strings.Join(append(parts, limits, signal(models, total)), " ")), " ")
 	}
 
 	switch len(full) {
@@ -167,10 +167,10 @@ func newAdvice(models []modelResult, total int) adviceView {
 		switch {
 		case len(partial) > 0 && n < total:
 			title = fmt.Sprintf("No verdict yet: only %s has run as many as %d of %d cases with flow", full[0].name, n, total)
-		case len(partial) > 0:
+		case len(partial) > 0 && total > 1:
 			title = "No verdict yet: only " + full[0].name + " has run every case with flow"
 		}
-		return adviceView{title, note(fmt.Sprintf("It passes %d of %d.", full[0].flow().passed(), n))}
+		return adviceView{title, note("It " + passes(full[0], n, total) + ".")}
 	}
 
 	best := 0
@@ -178,6 +178,9 @@ func newAdvice(models []modelResult, total int) adviceView {
 		best = max(best, m.flow().passed())
 	}
 	if best == 0 {
+		if total == 1 {
+			return adviceView{"No model passes the only case with flow", note()}
+		}
 		return adviceView{"No model passes a case with flow", note()}
 	}
 	var top, rest []modelResult
@@ -196,10 +199,11 @@ func newAdvice(models []modelResult, total int) adviceView {
 		if prices == "" {
 			prices = fmt.Sprintf("It costs %s per case, %s %s.", casePrice(pick.flow().price()), next.name, casePrice(next.flow().price()))
 		}
-		return adviceView{
-			fmt.Sprintf("Use %s: passes %d of %d, the next best %d", pick.name, best, n, next.flow().passed()),
-			note(prices, slow),
+		title := fmt.Sprintf("Use %s: passes %d of %d, the next best %d", pick.name, best, n, next.flow().passed())
+		if total == 1 {
+			title = "Use " + pick.name + ": the only model that passes the case"
 		}
+		return adviceView{title, note(prices, slow)}
 	}
 	if unknown := unpriced(top); unknown != "" {
 		return adviceView{
@@ -227,7 +231,7 @@ func quality(models, top, rest []modelResult, best, n, total int) string {
 	if len(rest) > 0 {
 		var fewer []string
 		for _, m := range rest {
-			fewer = append(fewer, fmt.Sprintf("%s passes %d of %d.", m.name, m.flow().passed(), n))
+			fewer = append(fewer, m.name+" "+passes(m, n, total)+".")
 		}
 		return strings.Join(fewer, " ")
 	}
@@ -245,7 +249,19 @@ func quality(models, top, rest []modelResult, best, n, total int) string {
 	if len(top) < len(models) {
 		who = "Every compared model"
 	}
-	return fmt.Sprintf("%s passes %d of %d with flow", who, best, n) + tie
+	return who + " " + passes(top[0], n, total) + " with flow" + tie
+}
+
+// passes says how many of the n cases run with flow m passes. total is how many cases the role has.
+func passes(m modelResult, n, total int) string {
+	passed := m.flow().passed()
+	switch {
+	case total > 1:
+		return fmt.Sprintf("passes %d of %d", passed, n)
+	case passed == 0:
+		return "fails the only case"
+	}
+	return "passes the only case"
 }
 
 // unpriced names the models whose price with flow is not recorded for every case; "" when there is
@@ -306,18 +322,23 @@ func slowest(pick modelResult, compared, models []modelResult) string {
 	return pick.name + " with flow is the slowest."
 }
 
-// signal says how little one round of runs proves.
-func signal(models []modelResult) string {
+// signal says how little one round of runs proves. total is how many cases the role has.
+func signal(models []modelResult, total int) string {
+	latest, once := "Only the latest run of each case counts", "One run per case"
+	if total == 1 {
+		latest, once = "Only the latest run of the case counts", "One run of one case"
+	}
+	const proof = ": an early signal, not proof."
 	for _, m := range models {
 		for _, s := range m.sides {
 			for _, c := range s {
 				if c.trials-c.infra > 1 {
-					return "Only the latest run of each case counts: an early signal, not proof."
+					return latest + proof
 				}
 			}
 		}
 	}
-	return "One run per case: an early signal, not proof."
+	return once + proof
 }
 
 func names(models []modelResult) string {
@@ -351,8 +372,10 @@ func setupPrice(s setup) string {
 	}
 }
 
-// summaryPage is the front page's data.
+// summaryPage is the Generic or Prod summary's data.
 type summaryPage struct {
+	Kind  string
+	Count int        // cases of the kind
 	Roles []roleView // empty while nothing is scored
 }
 
@@ -397,15 +420,15 @@ type markView struct {
 	Score              string
 }
 
-// newSummaryPage reads the launches of both kinds, oldest first; all holds every current case.
-func newSummaryPage(all []cases.Case, launches []*launch) summaryPage {
+// newSummaryPage reads the launches of one kind, oldest first; all holds the kind's current cases.
+func newSummaryPage(kind string, all []cases.Case, launches []*launch) summaryPage {
 	h := newHealth(all)
 	models := map[string]modelOption{}
 	for _, l := range launches {
 		h.add(l)
 		models[l.series] = l.passed
 	}
-	var page summaryPage
+	page := summaryPage{Kind: kind, Count: len(all)}
 	if len(h.latest) == 0 {
 		return page
 	}

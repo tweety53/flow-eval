@@ -41,16 +41,16 @@ go build -o flow-eval ./cmd/flow-eval
 | `show <run-id>` | Print structured run summary, the judge and its cost, and per-case results, with the run's turns, tool calls, cached and thinking tokens, time split and exact model. Supports `--json`, which holds every trial's tool calls. |
 | `diff <base> <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Refuses runs of different roles or case kinds. Exits `0` (same/improved), `1` (regressed), or `2` (error, no shared or no scored cases, or `--strict` case mismatch). |
 | `delete <run-id>` | Delete a run and its trials from SQLite. |
-| `serve` | Serve the local web UI (`/` for the summary, `/history` for generic runs, `/prod` for prod runs, `/cases`, `/cases/{kind}/{suite}/{id}`, `/runs/{id}`, `/diff`, `/api/runs`, `/api/diff`) from SQLite and the cases under `--root`. |
+| `serve` | Serve the local web UI (`/` for the generic summary, `/prod/summary` for the prod one, `/history` for generic runs, `/prod` for prod runs, `/cases`, `/cases/{kind}/{suite}/{id}`, `/runs/{id}`, `/diff`, `/api/runs`, `/api/diff`) from SQLite and the cases under `--root`. |
 | `cases` | List and validate all cases under `cases/`. Supports `--cases-kind`, `--role` and `--json`. |
 
 ## Web UI
 
-Every page has the same header (Summary, History, Cases, Compare) and a title that says what the page answers. The first numbers are the ones that decide; the rest is folded and opens on a click. A dotted underline marks a shortened text that opens in full.
+Every page has the same header (Summary, History, Cases, Compare) and a title that says what the page answers. The first numbers are the ones that decide; the rest is folded and opens on a click. A dotted underline marks a shortened text that opens in full. From a page about prod cases, Summary, History and Compare lead to the prod ones.
 
 ### Summary
 
-The front page (`/`) answers which model to use, for each role on its own. It takes each case's latest scored result per model (with its effort) and side, as health does, and counts generic and prod cases together.
+The Generic (`/`, the front page) and Prod (`/prod/summary`) pages answer which model to use, for each role on its own. Each covers only its own kind's cases, links only to those, and leaves out a role that has none; the two are never summed. They take each case's latest scored result per model (with its effort) and side, as health does.
 
 - **Verdict**: of the models that pass the most cases with flow, the cheapest, with its price margin over the others that pass as many. When they all tie it says that quality cannot separate them. Only models with a flow result for every case that any model has run with flow are compared; the others are named with what they miss. There is no verdict with fewer than two such models, or when models tie and not every price of theirs is recorded.
 - **Table**: a "no flow" and a "flow" row per model, cheapest with flow first: cases passed, cases better or worse than without flow, and the average model price (without the judge's) and time per case. Time and price differences are shown from 20% up, and only differences of 20% or more are coloured. Flow is compared with no flow over the cases that have a result on both sides; the row says so when that leaves some out.
@@ -58,7 +58,7 @@ The front page (`/`) answers which model to use, for each role on its own. It ta
 
 On a phone each model's rows stack, so that price and time stay on screen.
 
-One run per case is an early signal, not proof; the page says so.
+One run per case is an early signal, not proof; the page says so. With a single case, as in prod today, the verdict names it as the only one instead of counting.
 
 ### History
 

@@ -12,7 +12,7 @@ import (
 	"github.com/tweety53/flow-eval/internal/trace"
 )
 
-// headerView marks the current page in the header; Kind, when set, is whose history and runs it links to.
+// headerView marks the current page in the header; Kind, when set, is whose summary, history and runs it links to.
 type headerView struct{ Page, Kind string }
 
 // optionsView is a list of runs to pick from.
@@ -43,6 +43,12 @@ func clip(s string) string {
 
 // _sharedTmpl holds what the pages share.
 var _sharedTmpl = template.Must(template.New("shared").Funcs(template.FuncMap{
+	"summary": func(kind string) string {
+		if kind == cases.KindProd {
+			return "/prod/summary"
+		}
+		return "/"
+	},
 	"home": func(kind string) string {
 		if kind == cases.KindProd {
 			return "/prod"
@@ -84,6 +90,13 @@ var _sharedTmpl = template.Must(template.New("shared").Funcs(template.FuncMap{
 {{- define "latest"}}{{if .}}<h2>Latest results</h2><div class="g cols"><span>Model</span><span>No flow</span><span>Flow</span></div>
 {{- range .}}<div class="g line"><b>{{.Model}}</b>{{range .Sides}}<div>{{with .}}{{.Passing}} passing<div class="small muted">{{.Spend}}</div>{{else}}<span class="muted">not run</span>{{end}}</div>{{end}}</div>{{end}}{{end}}{{end}}
 
+{{- define "kinds"}}<nav class="tabs" aria-label="Case set">
+{{- $summary := eq .Page "summary"}}<a href="{{if $summary}}{{summary "generic"}}{{else}}{{home "generic"}}{{end}}"{{if eq .Kind "generic"}} aria-current="page"{{end}}>Generic</a>
+{{- ""}}<a href="{{if $summary}}{{summary "prod"}}{{else}}{{home "prod"}}{{end}}"{{if eq .Kind "prod"}} aria-current="page"{{end}}>Prod</a></nav>{{end}}
+
+{{- define "nocases"}}<h1>No {{.}} cases yet</h1><p class="lead">{{if eq . "prod"}}Cases you add from flow runs are saved in cases/prod/ and appear here. They never count towards generic results.
+{{- else}}Cases saved in cases/generic/ appear here.{{end}}</p>{{end}}
+
 {{- define "notrend"}}Charts appear once a model has scored runs on two different days.{{end}}
 
 {{- define "since"}}{{if .Previous}}
@@ -115,7 +128,7 @@ var _sharedTmpl = template.Must(template.New("shared").Funcs(template.FuncMap{
 {{- if .Explainable}}<div class="small">{{if .Full}}<details class="why"><summary>{{.Why}}</summary><p>{{.Full}}</p></details>{{else}}{{.Why}}{{end}} <a href="/runs/{{.RunID}}#case-{{.CaseID}}">Open</a></div>{{end}}</div>
 {{- else}}<div class="h">not run</div>{{end}}{{end}}
 
-{{- define "header"}}<header><a class="brand" href="/">flow-eval</a><nav class="pages" aria-label="Pages"><a href="/"{{if eq .Page "summary"}} aria-current="page"{{end}}>Summary</a><a href="{{home .Kind}}"{{if eq .Page "history"}} aria-current="page"{{end}}>History</a><a href="/cases"{{if eq .Page "cases"}} aria-current="page"{{end}}>Cases</a><a href="/diff{{with .Kind}}?kind={{.}}{{end}}"{{if eq .Page "compare"}} aria-current="page"{{end}}>Compare</a></nav></header>{{end}}`))
+{{- define "header"}}<header><a class="brand" href="/">flow-eval</a><nav class="pages" aria-label="Pages"><a href="{{summary .Kind}}"{{if eq .Page "summary"}} aria-current="page"{{end}}>Summary</a><a href="{{home .Kind}}"{{if eq .Page "history"}} aria-current="page"{{end}}>History</a><a href="/cases"{{if eq .Page "cases"}} aria-current="page"{{end}}>Cases</a><a href="/diff{{with .Kind}}?kind={{.}}{{end}}"{{if eq .Page "compare"}} aria-current="page"{{end}}>Compare</a></nav></header>{{end}}`))
 
 // pageCSS is the look every page shares: one scale of type (26, 20, 16, 15 and 13 px) and one grid of
 // a name and two columns.

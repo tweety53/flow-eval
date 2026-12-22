@@ -14,11 +14,12 @@ func TestPages_ShareOneHeaderAndSayWhatTheyAnswer(t *testing.T) {
 	h := caseServer(t)
 	nav := regexp.MustCompile(`(?s)<header>.*?</header>`)
 	// The links differ only in the page they mark and the kind of cases they keep to.
-	kept := strings.NewReplacer(` aria-current="page"`, "", "?kind=generic", "", "?kind=prod", "", `"/prod"`, `"/history"`)
+	kept := strings.NewReplacer(` aria-current="page"`, "", "?kind=generic", "", "?kind=prod", "", `"/prod"`, `"/history"`, `"/prod/summary"`, `"/"`)
 	plain := func(page string) string { return kept.Replace(nav.FindString(page)) }
 	want := plain(get(t, h, "/"))
 	for path, title := range map[string]string{
-		"/":                          "Which model to use for each role",
+		"/":                          "Which model to use for each role, on generic cases",
+		"/prod/summary":              "No prod cases yet",
 		"/history":                   "80% of generic cases pass",
 		"/prod":                      "No prod cases yet",
 		"/cases/generic/review/leak": "Title of leak",

@@ -81,10 +81,10 @@ func casePath(kind string, key caseKey) string {
 	return "/cases/" + kind + "/" + key.suite + "/" + url.PathEscape(key.id)
 }
 
-// loadCases returns every case of both kinds, ordered by kind, role and id. It answers the request
+// loadCases returns the cases of kind, or of both with [cases.KindAll], ordered by kind, role and id. It answers the request
 // itself when ok is false.
-func loadCases(w http.ResponseWriter, r *http.Request, casesRoot string) (all []cases.Case, ok bool) {
-	all, invalid, err := cases.LoadAll(casesRoot, cases.KindAll, "")
+func loadCases(w http.ResponseWriter, r *http.Request, casesRoot, kind string) (all []cases.Case, ok bool) {
+	all, invalid, err := cases.LoadAll(casesRoot, kind, "")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return nil, false
@@ -99,7 +99,7 @@ func loadCases(w http.ResponseWriter, r *http.Request, casesRoot string) (all []
 // when ok is false.
 func findCase(w http.ResponseWriter, r *http.Request, casesRoot string) (c cases.Case, all []cases.Case, ok bool) {
 	kind, suite, id := r.PathValue("kind"), r.PathValue("suite"), r.PathValue("id")
-	if all, ok = loadCases(w, r, casesRoot); !ok {
+	if all, ok = loadCases(w, r, casesRoot, cases.KindAll); !ok {
 		return c, nil, false
 	}
 	i := slices.IndexFunc(all, func(c cases.Case) bool { return c.Kind == kind && c.Role == suite && c.ID == id })
@@ -142,7 +142,7 @@ func caseHandler(st *store.Store, casesRoot string) http.HandlerFunc {
 // firstCaseHandler serves the page of the case the selector lists first.
 func firstCaseHandler(st *store.Store, casesRoot string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		all, ok := loadCases(w, r, casesRoot)
+		all, ok := loadCases(w, r, casesRoot, cases.KindAll)
 		if !ok {
 			return
 		}

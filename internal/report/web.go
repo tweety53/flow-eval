@@ -10,12 +10,13 @@ import (
 	"github.com/tweety53/flow-eval/internal/store"
 )
 
-// NewHandler returns an HTTP handler serving the summary, the Generic and Prod history pages, case and run
+// NewHandler returns an HTTP handler serving the Generic and Prod summaries and history pages, case and run
 // detail pages, the side-by-side diff view, and JSON API endpoints. casesRoot is read on every page
 // request, so a case added while serving shows up at once.
 func NewHandler(st *store.Store, casesRoot string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", summaryHandler(st, casesRoot))
+	mux.HandleFunc("GET /{$}", summaryHandler(st, casesRoot, cases.KindGeneric))
+	mux.HandleFunc("GET /prod/summary", summaryHandler(st, casesRoot, cases.KindProd))
 	mux.HandleFunc("GET /history", historyHandler(st, casesRoot, cases.KindGeneric))
 	mux.HandleFunc("GET /prod", historyHandler(st, casesRoot, cases.KindProd))
 
