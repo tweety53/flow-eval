@@ -65,7 +65,7 @@ case first. Nothing is collected or added automatically.
 1. Show the operator the material (for a visual case, both images), the verdict, and the defects. Wait for approval.
 2. Create `cases/prod/<role>/<id>/` with the files its role needs, listed above.
 3. In `case.json`, set `id` (the directory name), `role`, `title`, and `source`:
-   `{"repo": "<repository>", "change": "<Jira key or change name>"}`. The Prod page shows `source.repo`.
+   `{"repo": "<repository>", "change": "<Jira key, change name, or the fix commit when there is neither>"}`. The Prod page shows `source.repo`.
    Put the branch, the commit, and any difference that is test data rather than a defect in `description`; the judge of a visual case reads it.
 4. In `labels.json`, list only the approved defects.
 5. Validate, then commit. Do not run an eval on the case unless the operator asks for it.

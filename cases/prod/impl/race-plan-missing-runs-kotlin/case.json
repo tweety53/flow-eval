@@ -1,0 +1,15 @@
+{
+  "id": "race-plan-missing-runs-kotlin",
+  "role": "impl",
+  "title": "Find why race plan weeks lose runs (Kotlin)",
+  "description": "The race plan of gymie as of ceedcf068, trimmed to races without gym or sport days. Two independent causes, fixed in 84ef34c88: RaceMemberPlan sizes the run days from week one, and RaceRuns keeps easy runs off every quality day even in weeks without a quality run. The original fix also moves an easy run in one race week that was already right (10 km, 12 weeks, 14 km a week), so the held-out checks pin days only in weeks before race week. Needs kotlinc and java on the PATH.",
+  "tags": ["kotlin", "bugfix", "domain", "debugging"],
+  "verify": [
+    "mkdir -p build && kotlinc src heldout -include-runtime -d build/heldout.jar",
+    "java -cp build/heldout.jar heldout.RaceRunsHeldoutKt",
+    "kotlinc src test -include-runtime -d build/test.jar",
+    "java -cp build/test.jar com.gymie.workout.core.domain.cycle.cardio.RaceRunsTestKt"
+  ],
+  "files": ["src/RaceMemberPlan.kt", "src/CardioPlanned.kt", "test/RaceRunsTest.kt"],
+  "source": {"repo": "gymie", "change": "84ef34c88"}
+}
