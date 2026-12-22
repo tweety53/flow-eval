@@ -40,12 +40,12 @@ func TestReportFormattingAndWebHandler(t *testing.T) {
 		}
 	}
 
-	h := NewHandler(st)
+	h := NewHandler(st, t.TempDir())
 	for _, tc := range []struct {
 		path string
 		want string
 	}{
-		{"/", "r1"},
+		{"/", "22 Dec 10:01"},
 		{"/runs/r2", "all green"},
 		{"/diff?base=r1&cand=r2", "improved"},
 		{"/api/runs", `"r2"`},

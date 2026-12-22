@@ -1,4 +1,5 @@
-// Package cases loads and validates self-contained eval cases under cases/<role>/<id>/.
+// Package cases loads and validates self-contained eval cases under cases/<kind>/<role>/<id>/,
+// where kind is generic (invented) or prod (taken from a real flow run).
 package cases
 
 import (
@@ -13,8 +14,24 @@ import (
 	"strings"
 )
 
-// Roles lists the supported evaluation roles.
-var Roles = []string{"impl", "review", "visual"}
+// Roles lists the supported evaluation roles, in the order suites run and are shown.
+var Roles = []string{"review", "impl", "visual"}
+
+// Case kinds, each a directory under the cases root. KindAll selects both.
+const (
+	KindGeneric = "generic"
+	KindProd    = "prod"
+	KindAll     = "all"
+)
+
+// Kinds lists the case kinds.
+var Kinds = []string{KindGeneric, KindProd}
+
+// Source names the repository and flow change a prod case comes from.
+type Source struct {
+	Repo   string `json:"repo"`
+	Change string `json:"change,omitempty"`
+}
 
 // Case is one eval case's case.json plus its directory on disk.
 type Case struct {
@@ -25,8 +42,10 @@ type Case struct {
 	Tags        []string `json:"tags,omitempty"`
 	Verify      []string `json:"verify,omitempty"` // impl only: shell commands that must exit 0
 	Files       []string `json:"files,omitempty"`  // impl only: optional expected scope
+	Source      Source   `json:"source,omitzero"`  // prod only
 
-	Dir string `json:"-"`
+	Kind string `json:"-"` // set by the loader from the directory
+	Dir  string `json:"-"`
 }
 
 // ReviewDefect is one labelled defect in a review case's labels.json.
@@ -54,44 +73,77 @@ type VisualLabels struct {
 	Defects []VisualDefect `json:"defects,omitempty"`
 }
 
-// LoadAll loads and validates cases under root/<role>/<id>/. When role is empty, all roles are
-// loaded. Invalid cases are returned in invalid rather than aborting discovery.
-func LoadAll(root, role string) (valid []Case, invalid []error, err error) {
-	roleDirs := Roles
+// LoadAll loads and validates cases under root/<kind>/<role>/<id>/. An empty kind or KindAll loads
+// both kinds; an empty role loads every role. Invalid cases are returned in invalid rather than
+// aborting discovery; an id present in both kinds is invalid whichever kind is asked for.
+func LoadAll(root, kind, role string) (valid []Case, invalid []error, err error) {
+	kinds := Kinds
+	if kind != "" && kind != KindAll {
+		if !slices.Contains(Kinds, kind) {
+			return nil, nil, fmt.Errorf("unknown case kind %q: want all, generic, or prod", kind)
+		}
+		kinds = []string{kind}
+	}
+	roles := Roles
 	if role != "" {
 		if !slices.Contains(Roles, role) {
 			return nil, nil, fmt.Errorf("unknown role %q: want one of %s", role, strings.Join(Roles, ", "))
 		}
-		roleDirs = []string{role}
+		roles = []string{role}
 	}
 	if _, err := os.Stat(root); err != nil {
 		return nil, nil, err
 	}
-	for _, r := range roleDirs {
-		entries, err := os.ReadDir(filepath.Join(root, r))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, e := range entries {
-			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-				continue
+	generic := map[string]string{} // id -> directory, to catch a prod case reusing the id
+	for _, k := range Kinds {
+		for _, r := range Roles {
+			ids, err := caseIDs(filepath.Join(root, k, r))
+			if err != nil {
+				return nil, nil, err
 			}
-			dir := filepath.Join(root, r, e.Name())
-			c, problems := loadOne(dir, r, e.Name())
-			if len(problems) > 0 {
-				invalid = append(invalid, fmt.Errorf("%s: %s", dir, strings.Join(problems, "; ")))
-				continue
+			for _, id := range ids {
+				dir := filepath.Join(root, k, r, id)
+				if k == KindGeneric {
+					generic[id] = dir
+				} else if other, ok := generic[id]; ok {
+					invalid = append(invalid, fmt.Errorf("%s: id %q is already used by %s", dir, id, other))
+					continue
+				}
+				if !slices.Contains(kinds, k) || !slices.Contains(roles, r) {
+					continue
+				}
+				c, problems := loadOne(dir, r, id)
+				if len(problems) > 0 {
+					invalid = append(invalid, fmt.Errorf("%s: %s", dir, strings.Join(problems, "; ")))
+					continue
+				}
+				c.Kind = k
+				valid = append(valid, c)
 			}
-			valid = append(valid, c)
 		}
 	}
 	slices.SortFunc(valid, func(a, b Case) int {
-		return cmp.Or(cmp.Compare(a.Role, b.Role), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Role, b.Role), cmp.Compare(a.ID, b.ID))
 	})
 	return valid, invalid, nil
+}
+
+// caseIDs lists the case directories in dir; a missing dir holds none.
+func caseIDs(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			ids = append(ids, e.Name())
+		}
+	}
+	return ids, nil
 }
 
 // Filter narrows cs to the comma-separated IDs in only (returning all cs when only is empty).

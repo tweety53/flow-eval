@@ -30,7 +30,7 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tROLE\tFLOW ROLE\tMODEL\tEFFORT\tPASS\tSCORE\tCOST\tTOKENS\tAVG WALL\tTAG")
+	fmt.Fprintln(tw, "ID\tKIND\tROLE\tFLOW ROLE\tMODEL\tEFFORT\tPASS\tSCORE\tCOST\tTOKENS\tAVG WALL\tTAG")
 	for _, r := range runs {
 		tag := ""
 		if r.IsBaseline {
@@ -40,8 +40,8 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 		if fr == "" {
 			fr = "basic"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t$%.4f\t%s\t%.1fs\t%s\n",
-			r.ID, r.Role, fr, r.Model, r.Effort,
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t$%.4f\t%s\t%.1fs\t%s\n",
+			r.ID, r.CaseKind, r.Role, fr, r.Model, r.Effort,
 			r.Passes, r.ValidTrials, r.PassRate*100,
 			r.MeanScore, r.TotalCostUSD, formatTokens(r.TotalTokens), float64(r.AvgWallMS)/1000, tag)
 	}
@@ -55,9 +55,12 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 	if s.IsBaseline {
 		fmt.Fprint(w, "  [★ BASELINE]")
 	}
+	if s.Interrupted {
+		fmt.Fprint(w, "  [INTERRUPTED]")
+	}
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "Role:     %s  |  Harness: %s  |  Model: %s (%s)  |  k=%d\n",
-		s.Role, s.Harness, s.Model, s.Effort, s.K)
+	fmt.Fprintf(w, "Cases:    %s %s  |  Harness: %s  |  Model: %s (%s)  |  k=%d\n",
+		s.CaseKind, s.Role, s.Harness, s.Model, s.Effort, s.K)
 	if s.FlowRole != "" {
 		fmt.Fprintf(w, "Flow:     %s\n", s.FlowRole)
 	}
@@ -90,13 +93,15 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 func WriteRunDiff(w io.Writer, d store.RunDiff) {
 	badge := "➖ SAME"
 	switch d.Verdict {
+	case store.VerdictNoSharedCases, store.VerdictNotScored:
+		badge = "⚠️ " + strings.ToUpper(d.Verdict)
 	case "improved":
 		badge = "📈 IMPROVED"
 	case "regressed":
 		badge = "📉 REGRESSED"
 	}
 
-	fmt.Fprintf(w, "Diff (%s):  %s\n", d.Base.Role, badge)
+	fmt.Fprintf(w, "Diff (%s %s):  %s\n", d.Base.CaseKind, d.Base.Role, badge)
 	fmt.Fprintf(w, "  Base: %s  (%s %s/%s%s)\n", d.Base.ID, d.Base.Harness, d.Base.Model, d.Base.Effort, flowRoleTag(d.Base.FlowRole))
 	fmt.Fprintf(w, "  Cand: %s  (%s %s/%s%s)\n", d.Cand.ID, d.Cand.Harness, d.Cand.Model, d.Cand.Effort, flowRoleTag(d.Cand.FlowRole))
 	if d.Base.PromptHash != d.Cand.PromptHash {

@@ -8,20 +8,27 @@ All runs, trials, grades, and baselines are stored in a local SQLite database (`
 ```bash
 go build -o flow-eval ./cmd/flow-eval
 
-# Inspect the 14 built-in self-contained eval cases
+# Inspect the self-contained eval cases
 ./flow-eval cases
 
-# Run an eval suite (impl, review, or visual)
-./flow-eval run --role impl --model sonnet --effort low -k 1
-./flow-eval run --role review --model haiku --effort low -k 1
-./flow-eval run --role visual --model sonnet --effort low -k 1
+# Run every generic suite, without and with flow, as one launch
+./flow-eval run --model sonnet --effort low
+
+# Run the prod cases, or both kinds
+./flow-eval run --model sonnet --cases-kind prod
+./flow-eval run --model sonnet --cases-kind all
+
+# Run one suite, one side, or some cases
+./flow-eval run --model haiku --role review
+./flow-eval run --model haiku --flow          # only with flow; --flow=false: only without
+./flow-eval run --model haiku --cases race-shared-map,lru-cache-eviction
 
 # Browse runs and compare any two runs side by side
 ./flow-eval list
 ./flow-eval show <run-id>
 ./flow-eval baseline set <run-id>
-./flow-eval diff <cand-id>              # compares against the role's baseline
-./flow-eval diff <base-id> <cand-id>    # compares any two runs of the same role
+./flow-eval diff <cand-id>              # compares against the baseline of its case kind and role
+./flow-eval diff <base-id> <cand-id>    # compares any two runs of the same case kind and role
 
 # Launch the local SQLite-backed web dashboard & diff viewer
 ./flow-eval serve --addr 127.0.0.1:8787
@@ -31,22 +38,40 @@ go build -o flow-eval ./cmd/flow-eval
 
 | Command | Purpose |
 |---|---|
-| `run` | Execute cases for `--role impl\|review\|visual` against `--harness claude\|agy` and store results + runtime prompt snapshot in SQLite. Pass `--flow` (or `--flow-role <name>`: `implementer`, `review-primary`, `review-test-proof` or `visual-verify`) to capture the live `/flow` prompt directly from `--agents ../agents` at run time and save it verbatim to the store. |
-| `list` | List recorded runs with pass rate, mean score, total cost, average wall time, and baseline badge. Supports `--role` and `--json`. |
+| `run` | Execute the cases of `--cases-kind generic\|prod\|all` (default `generic`) against `--harness claude\|agy` and store results + runtime prompt snapshots in SQLite. One command is one launch: it records every suite, first without flow (the basic prompts) and then with flow (`review-primary`, `implementer`, `visual-verify`). `--role impl\|review\|visual` narrows it to one suite, `--cases` to some cases, `--flow` to the flow side, and `--flow=false` to the basic side. `--flow-role <name>` (`implementer`, `review-primary`, `review-test-proof` or `visual-verify`) and `--prompt <path>` run one side of the suite named by `--role`. `/flow` prompts are captured live from `--agents ../agents` at run time and saved verbatim. A cancelled launch keeps what it scored and is marked interrupted. |
+| `list` | List recorded runs with case kind, pass rate, mean score, total cost, average wall time, and baseline badge. Supports `--cases-kind`, `--role` and `--json`. |
 | `show <run-id>` | Print structured run summary and per-case results. Supports `--json`. |
-| `diff [<base>] <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Exits `0` (same/improved), `1` (regressed), or `2` (error / `--strict` case mismatch). |
-| `baseline set <run-id>` | Mark a run as the baseline for its role. |
+| `diff [<base>] <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Refuses runs of different roles or case kinds. Exits `0` (same/improved), `1` (regressed), or `2` (error, no shared or no scored cases, or `--strict` case mismatch). |
+| `baseline set <run-id>` | Mark a run as the baseline for its case kind and role. |
 | `delete <run-id>` | Delete a run and its trials from SQLite. |
-| `serve` | Serve the local web UI (`/`, `/runs/{id}`, `/diff`, `/api/runs`, `/api/diff`) directly from SQLite. |
-| `cases` | List and validate all cases under `cases/`. |
+| `serve` | Serve the local web UI (`/` for generic cases, `/prod` for prod cases, `/runs/{id}`, `/diff`, `/api/runs`, `/api/diff`) from SQLite and the cases under `--root`. |
+| `cases` | List and validate all cases under `cases/`. Supports `--cases-kind`, `--role` and `--json`. |
 
-## Built-in eval suite (14 self-contained cases)
+## Web UI
+
+The Generic and Prod pages show the same thing for their own cases, and are never summed:
+
+- **Health**: the share of cases passing, by each case's latest scored result per model and flow side. A partial run updates only the cases it ran. With `-k` above 1 a case passes when more than half of its scored trials pass. A model drops out when it has not run in the 30 days before the latest counted run, and a deleted case no longer counts.
+- **Chart**: health after each run, in total or per suite and model.
+- **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
+
+A page shows the latest 200 launches. Runs recorded before launches existed are generic; those of different suites with the same harness, model, effort and flow side that started within 10 minutes are shown as one launch.
+
+## Cases
+
+Cases live in `cases/generic/` (invented) and `cases/prod/` (taken from real flow runs, each added by hand after approval).
+
+### Generic (14 cases)
 
 - **impl (5 cases):** `rate-limiter-burst`, `lru-cache-eviction`, `retry-backoff-context`, `json-patch-merge`, `csv-stream-filter` — tiny pure-Go fixtures with held-out tests, verified in <1s with `go vet` and `go test -race`.
 - **review (5 cases):** `sql-injection-search`, `race-shared-map`, `partial-state-reset`, `auth-idor-bypass`, and `clean-pagination-refactor` (0-defect control case to catch false positives).
 - **visual (4 cases):** `card-exact-match`, `button-bar-exact-match` (match controls), `header-wrong-color-and-spacing`, `chip-missing-border-and-shift` (mismatch cases).
 
-See [docs/cases.md](docs/cases.md) for how to add a new case in under 2 minutes.
+### Prod (1 case)
+
+- **visual (1 case):** `kan-1290-ca5-change-days` (mismatch case).
+
+See [docs/cases.md](docs/cases.md) for how to write a case.
 
 ## Storage
 

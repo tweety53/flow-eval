@@ -1,0 +1,573 @@
+package report
+
+import (
+	"fmt"
+	"html/template"
+	"log/slog"
+	"math"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/tweety53/flow-eval/internal/cases"
+	"github.com/tweety53/flow-eval/internal/store"
+)
+
+// historyPage is the Generic or Prod page's data.
+type historyPage struct {
+	Kind   string
+	Suite  string // "" is the total
+	Suites []string
+	Sides  [sides]string
+
+	// Head and Charts are empty while nothing is scored.
+	Head   *headView
+	Charts []chartView
+	Rows   []rowView
+
+	Empty *emptyView // set instead of all of the above while there is no run
+}
+
+type headView struct {
+	Share    string
+	Change   int  // points since the previous run
+	Previous bool // false on the first run
+	Flow     string
+	NoFlow   string // "" when no case has a result on both sides
+}
+
+type chartView struct {
+	Title string
+	SVG   template.HTML
+}
+
+type emptyView struct {
+	Count  int
+	Suites []emptySuite
+}
+
+type emptySuite struct {
+	Name  string
+	Cases []cases.Case
+}
+
+type rowView struct {
+	ID      string
+	When    string
+	Model   string
+	Note    string
+	Lanes   [sides]laneView
+	Suites  []suiteView
+	Compare bool // a suite ran on both sides
+}
+
+type suiteView struct {
+	Name  string
+	Open  bool
+	Lanes [sides]laneView
+	Cases []caseView
+}
+
+type caseView struct {
+	ID      string
+	Repo    string
+	Results [sides]*resultView // nil when the case did not run on that side
+}
+
+// laneView sums up one side of a launch, or of one suite of it.
+type laneView struct {
+	Ran                     bool
+	Passed, Scored          int
+	Worse, Better, Unscored int
+	Text                    string // shown when nothing got worse, better, or stayed unscored
+	Seconds                 string // average per scored case
+	Price                   string
+	Drift                   string
+}
+
+type resultView struct {
+	Status      string
+	Was, Score  string
+	Pass        bool
+	Earlier     string
+	Seconds     string
+	Price       string
+	Drift       string
+	Why         string
+	RunID       string
+	CaseID      string
+	Explainable bool
+}
+
+var _statusNames = map[cellStatus]string{
+	statusUnscored: "unscored", statusFirst: "first", statusFirstFail: "firstfail", statusSame: "same",
+	statusStillFailing: "fail", statusWorse: "worse", statusBetter: "better",
+}
+
+// historyHandler serves the history of one case kind; ?suite= picks the chart.
+func historyHandler(st *store.Store, casesRoot, kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		suite := r.URL.Query().Get("suite")
+		if suite != "" && !slices.Contains(cases.Roles, suite) {
+			http.NotFound(w, r)
+			return
+		}
+		all, invalid, err := cases.LoadAll(casesRoot, kind, "")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, problem := range invalid {
+			slog.WarnContext(r.Context(), "invalid case left out", "err", problem)
+		}
+		stored, err := st.History(r.Context(), kind, _historyLaunches)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		models, err := st.Models(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		renderHTML(w, historyTmpl, newHistoryPage(kind, suite, all, newHistory(stored, all), models))
+	}
+}
+
+func newHistoryPage(kind, suite string, all []cases.Case, launches []*launch, models []store.Model) historyPage {
+	page := historyPage{Kind: kind, Suite: suite, Suites: cases.Roles, Sides: _sideNames}
+	if len(launches) == 0 {
+		page.Empty = &emptyView{Count: len(all)}
+		for _, name := range cases.Roles {
+			in := slices.DeleteFunc(slices.Clone(all), func(c cases.Case) bool { return c.Role != name })
+			if len(in) > 0 {
+				page.Empty.Suites = append(page.Empty.Suites, emptySuite{Name: name, Cases: in})
+			}
+		}
+		return page
+	}
+	page.fillHealth(all, launches, models)
+	repos := map[caseKey]string{}
+	for _, c := range all {
+		repos[caseKey{c.Role, c.ID}] = c.Source.Repo
+	}
+	for _, l := range slices.Backward(launches) {
+		page.Rows = append(page.Rows, newRow(l, repos))
+	}
+	return page
+}
+
+// fillHealth replays the launches to get the health after each one, for the headline and the chart.
+// A model's place in models fixes its colour and mark on both pages and every suite.
+func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, models []store.Model) {
+	inSuite := func(k resultKey) bool { return p.Suite == "" || k.key.suite == p.Suite }
+	h := newHealth(all)
+	total := chartLine{color: "var(--accent)"}
+	lines := map[string]*[sides]chartLine{}
+	var shares []float64
+	for i, l := range launches {
+		if !l.health {
+			continue
+		}
+		h.add(l)
+		share, ok := h.share(inSuite)
+		if !ok {
+			continue
+		}
+		shares = append(shares, share)
+		tip := func(value float64, moved string) string {
+			return fmt.Sprintf("%s, %s\n%s passing\n%s", shortTime(l.when), l.model, wholePercent(value), moved)
+		}
+		if p.Suite == "" {
+			total.points = append(total.points, chartPoint{i, share, tip(share, l.moved("", noFlow, withFlow))})
+			continue
+		}
+		for side := range sides {
+			if !l.scoredIn(p.Suite, side) {
+				continue
+			}
+			value, ok := h.share(func(k resultKey) bool { return inSuite(k) && k.series == l.series && k.side == side })
+			if !ok {
+				continue
+			}
+			if lines[l.series] == nil {
+				lines[l.series] = &[sides]chartLine{}
+			}
+			line := &lines[l.series][side]
+			line.points = append(line.points, chartPoint{i, value, tip(value, l.moved(p.Suite, side))})
+		}
+	}
+	if len(shares) == 0 {
+		return
+	}
+
+	now := shares[len(shares)-1]
+	p.Head = &headView{Share: wholePercent(now), Previous: len(shares) > 1}
+	if p.Head.Previous {
+		p.Head.Change = int(math.Round(now) - math.Round(shares[len(shares)-2]))
+	}
+	// Flow against no flow is fair only over the cases a model has a result for on both sides.
+	paired := func(side int) func(resultKey) bool {
+		return func(k resultKey) bool {
+			other := k
+			other.side = sides - 1 - k.side
+			_, both := h.latest[other]
+			return k.side == side && both && inSuite(k)
+		}
+	}
+	if v, ok := h.share(paired(withFlow)); ok {
+		p.Head.Flow = wholePercent(v)
+		v, _ = h.share(paired(noFlow))
+		p.Head.NoFlow = wholePercent(v)
+	}
+
+	if p.Suite == "" {
+		drawn := []chartLine{total}
+		size := chartSize{w: 860, h: 210, padRight: 24, dateGap: 60, axisBottom: axisBottom(drawn)}
+		p.Charts = []chartView{{SVG: drawChart(launches, drawn, size)}}
+		return
+	}
+	var drawn [sides][]chartLine
+	for i, m := range models {
+		model := modelLabel(m.Name, m.Effort)
+		if lines[model] == nil || h.lastRun[model].IsZero() { // no result here, or dropped out
+			continue
+		}
+		for side, line := range lines[model] {
+			if len(line.points) == 0 {
+				continue
+			}
+			line.name = strings.TrimPrefix(strings.TrimPrefix(model, "gemini-4-"), "claude-")
+			line.color = fmt.Sprintf("var(--m%d)", i%3)
+			line.mark = (i + i/3) % 3 // a fourth model reuses a colour, not its mark
+			drawn[side] = append(drawn[side], line)
+		}
+	}
+	bottom := axisBottom(slices.Concat(drawn[noFlow], drawn[withFlow]))
+	for side := range sides {
+		size := chartSize{w: 416, h: 200, padRight: 136, dateGap: 48, axisBottom: bottom}
+		p.Charts = append(p.Charts, chartView{Title: _sideNames[side], SVG: drawChart(launches, drawn[side], size)})
+	}
+}
+
+func (l *launch) scoredIn(suite string, side int) bool {
+	return slices.ContainsFunc(l.ids[suite], func(id string) bool {
+		c := l.cells[side][caseKey{suite, id}]
+		return c != nil && c.scored
+	})
+}
+
+// moved lists the cases that got worse or better in a suite, or in every suite when it is "".
+func (l *launch) moved(suite string, in ...int) string {
+	var out []string
+	for _, side := range in {
+		for _, key := range l.keys(suite) {
+			c := l.cells[side][key]
+			if c == nil {
+				continue
+			}
+			switch c.status {
+			case statusWorse:
+				out = append(out, fmt.Sprintf("▼ %s, %s", key.id, strings.ToLower(_sideNames[side])))
+			case statusBetter:
+				out = append(out, fmt.Sprintf("▲ %s, %s", key.id, strings.ToLower(_sideNames[side])))
+			}
+		}
+	}
+	if len(out) == 0 {
+		return "No change"
+	}
+	return strings.Join(out, "\n")
+}
+
+// keys lists the launch's cases in a suite, or in every suite when it is "", in display order.
+func (l *launch) keys(suite string) []caseKey {
+	var out []caseKey
+	for _, s := range cases.Roles {
+		if suite != "" && s != suite {
+			continue
+		}
+		for _, id := range l.ids[s] {
+			out = append(out, caseKey{s, id})
+		}
+	}
+	return out
+}
+
+func newRow(l *launch, repos map[caseKey]string) rowView {
+	row := rowView{ID: l.id, When: shortTime(l.when), Model: l.model, Note: l.note}
+	for side := range sides {
+		row.Lanes[side] = l.lane("", side)
+	}
+	for _, name := range cases.Roles {
+		keys := l.keys(name)
+		if len(keys) == 0 {
+			continue
+		}
+		suite := suiteView{Name: name, Open: l.note != ""}
+		for side := range sides {
+			suite.Lanes[side] = l.lane(name, side)
+		}
+		for _, key := range keys {
+			view := caseView{ID: key.id, Repo: repos[key]}
+			for side := range sides {
+				c := l.cells[side][key]
+				if c == nil {
+					continue
+				}
+				view.Results[side] = newResult(c, key.id)
+				if c.status != statusSame && c.status != statusFirst {
+					suite.Open = true
+				}
+			}
+			suite.Cases = append(suite.Cases, view)
+		}
+		row.Suites = append(row.Suites, suite)
+		if l.runs[noFlow][name] != "" && l.runs[withFlow][name] != "" {
+			row.Compare = true
+		}
+	}
+	return row
+}
+
+func (l *launch) lane(suite string, side int) laneView {
+	var v laneView
+	var cells []*cell
+	first, same := 0, 0
+	var sec, cost float64
+	for _, key := range l.keys(suite) {
+		c := l.cells[side][key]
+		if c == nil {
+			continue
+		}
+		cells = append(cells, c)
+		cost += c.cost
+		if c.scored {
+			v.Scored++
+			sec += c.sec
+		}
+		if c.pass {
+			v.Passed++
+		}
+		switch c.status {
+		case statusWorse:
+			v.Worse++
+		case statusBetter:
+			v.Better++
+		case statusUnscored:
+			v.Unscored++
+		case statusFirst, statusFirstFail:
+			first++
+		default:
+			same++
+		}
+	}
+	if len(cells) == 0 {
+		return v
+	}
+	v.Ran = true
+	switch {
+	case v.Worse+v.Better+v.Unscored > 0:
+	case same == 0:
+		v.Text = "first run"
+	case first > 0:
+		v.Text = fmt.Sprintf("%d new, others same", first)
+	default:
+		v.Text = "same"
+	}
+	if v.Scored > 0 {
+		v.Seconds = seconds(sec / float64(v.Scored))
+	}
+	v.Price = price(cost)
+	v.Drift = drift(cells)
+	return v
+}
+
+func newResult(c *cell, caseID string) *resultView {
+	v := &resultView{
+		Status: _statusNames[c.status], Score: fmt.Sprintf("%.0f", c.score), Pass: c.pass,
+		Seconds: seconds(c.sec), Price: price(c.cost), Drift: drift([]*cell{c}),
+		RunID: c.runID, CaseID: caseID,
+		Explainable: !c.pass || c.status == statusWorse,
+	}
+	if c.prev != nil {
+		v.Was = fmt.Sprintf("%.0f", c.prev.score)
+		v.Earlier = "Earlier scores\n" + strings.Join(c.pastScores, "\n")
+	}
+	if v.Explainable {
+		v.Why = truncate(c.why, 160)
+	}
+	return v
+}
+
+// drift names a time or price change of _driftPercent or more, over the cells that are scored and
+// have an earlier scored result. Price is compared per trial, so another -k is not a change.
+func drift(cells []*cell) string {
+	var sec, secBefore, cost, costBefore float64
+	for _, c := range cells {
+		if !c.scored || c.prev == nil {
+			continue
+		}
+		sec += c.sec
+		secBefore += c.prev.sec
+		cost += c.costPerTrial()
+		costBefore += c.prev.costPerTrial()
+	}
+	var out []string
+	for _, m := range []struct {
+		now, before float64
+		up, down    string
+	}{{sec, secBefore, "slower", "faster"}, {cost, costBefore, "costlier", "cheaper"}} {
+		if m.before == 0 {
+			continue
+		}
+		change := int(math.Round((m.now/m.before - 1) * 100))
+		switch {
+		case change >= _driftPercent:
+			out = append(out, fmt.Sprintf("%d%% %s", change, m.up))
+		case change <= -_driftPercent:
+			out = append(out, fmt.Sprintf("%d%% %s", -change, m.down))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+func seconds(v float64) string { return fmt.Sprintf("%.0f s", math.Round(v)) }
+
+func price(v float64) string { return fmt.Sprintf("$%.2f", v) }
+
+var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
+	"home":   funcMap["home"],
+	"plural": plural,
+	"abs":    func(n int) int { return max(n, -n) },
+}).Parse(`{{define "lane"}}{{if .Ran}}<div><span class="num">{{.Passed}}/{{.Scored}}</span>
+{{- if .Text}} <span class="muted">{{.Text}}</span>{{else}}
+{{- if .Worse}} <span class="worse">▼ {{.Worse}} worse</span>{{end}}
+{{- if .Better}} {{if .Worse}}&nbsp;{{end}}<span class="better">▲ {{.Better}} better</span>{{end}}
+{{- if .Unscored}} {{if or .Worse .Better}}&nbsp;{{end}}<span class="warn">{{.Unscored}} not scored</span>{{end}}{{end}}</div>
+{{- else}}<div class="muted">–</div>{{end}}{{end}}
+
+{{- define "spend"}}{{if .Ran}}<div class="small muted">{{if .Seconds}}avg {{.Seconds}} · {{end}}{{.Price}} total{{if .Drift}}<div class="drift">{{.Drift}}</div>{{end}}</div>
+{{- else}}<div class="muted">–</div>{{end}}{{end}}
+
+{{- define "change"}}{{.Was}} → <b{{if not .Pass}} class="f"{{end}}>{{.Score}}</b>{{end}}
+
+{{- define "result"}}{{with .}}<div class="h"><span{{if .Earlier}} title="{{.Earlier}}"{{end}} class="res">
+{{- if eq .Status "same"}}<span role="img" aria-label="passing, unchanged">✓</span>
+{{- else if eq .Status "first"}}✓ new
+{{- else if eq .Status "worse"}}{{template "change" .}} <span class="worse" role="img" aria-label="worse">▼</span>
+{{- else if eq .Status "better"}}{{template "change" .}} <span class="better" role="img" aria-label="better">▲</span>
+{{- else if eq .Status "fail"}}<b class="f">{{.Score}}</b> <span class="worse">still failing</span>
+{{- else if eq .Status "firstfail"}}<b class="f">{{.Score}}</b> <span class="worse">failing</span>
+{{- else}}<span class="warn">not scored</span>{{end}}</span><span class="small">{{.Seconds}} · {{.Price}}</span>
+{{- if .Drift}}<div class="small drift">{{.Drift}}</div>{{end}}
+{{- if .Explainable}}<div class="small">{{.Why}} <a href="/runs/{{.RunID}}#case-{{.CaseID}}">Open</a></div>{{end}}</div>
+{{- else}}<div class="h">not run</div>{{end}}{{end}}
+
+{{- define "source"}}from {{.}}{{end -}}
+
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>flow-eval — {{.Kind}} cases</title>
+<style>` + historyCSS + `</style></head><body>
+<header><h1>flow-eval</h1><nav class="pages" aria-label="Case set"><a href="/"{{if eq .Kind "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq .Kind "prod"}} aria-current="page"{{end}}>Prod</a></nav><a href="/diff?kind={{.Kind}}" class="small">Compare runs</a></header>
+{{- with .Empty}}
+<div class="empty">
+{{- if .Count}}<h2>{{plural .Count (printf "%s case" $.Kind)}}, not run yet</h2><p class="muted">Health and runs appear here after the first run.</p>
+{{- range .Suites}}{{$suite := .Name}}
+<h3>{{.Name}} &nbsp;<span class="small muted" style="font-weight:400">cases/{{$.Kind}}/{{.Name}}/</span></h3>
+<ul>{{range .Cases}}<li>{{.ID}}{{with .Source.Repo}} <span class="muted small">{{template "source" .}}</span>{{end}}</li>{{end}}</ul>
+{{- end}}
+{{- else if eq $.Kind "prod"}}<h2>No prod cases yet</h2><p class="muted">Cases you add from flow runs are saved in cases/prod/ and appear here. They never count towards generic health.</p>
+{{- else}}<h2>No generic cases yet</h2><p class="muted">Cases saved in cases/generic/ appear here.</p>{{end}}
+</div>
+{{- else}}
+<div class="top"><div>
+{{- with .Head}}<div><span class="big">{{.Share}}</span> &nbsp;{{if $.Suite}}{{$.Kind}} {{$.Suite}} cases{{else}}of {{$.Kind}} cases{{end}} passing
+{{- if .Previous}} &nbsp;
+{{- if lt .Change 0}}<span class="worse">▼ {{plural (abs .Change) "point"}}</span> <span class="muted">since the previous run</span>
+{{- else if .Change}}<span class="better">▲ {{plural .Change "point"}}</span> <span class="muted">since the previous run</span>
+{{- else}}<span class="muted">no change since the previous run</span>{{end}}{{end}}</div>
+{{- if .Flow}}<div class="line muted">Flow {{.Flow}}, no flow {{.NoFlow}}</div>{{end}}
+{{- else}}<div class="muted">No scored {{$.Kind}} {{with $.Suite}}{{.}} {{end}}results yet</div>{{end}}</div>
+<nav class="tabs" aria-label="Chart"><a href="{{home .Kind}}"{{if not .Suite}} aria-current="true"{{end}}>Total</a>
+{{- range .Suites}}<a href="{{home $.Kind}}?suite={{.}}"{{if eq . $.Suite}} aria-current="true"{{end}}>{{.}}</a>{{end}}</nav></div>
+{{- if .Charts}}
+<div id="chart"{{if .Suite}} class="two"{{end}}>
+{{- range .Charts}}<div>{{with .Title}}<h2>{{.}}</h2>{{end}}{{.SVG}}</div>{{end}}
+<div class="small muted note">Counts the latest result of each case{{if not .Suite}}, per model, with and without flow{{end}}. A partial run updates only the cases it ran.</div></div>
+<div id="tip"></div>
+{{- end}}
+<div class="g cols"><span>Runs</span>{{range .Sides}}<span>{{.}}</span>{{end}}</div>
+{{- range .Rows}}
+<details class="run" id="{{.ID}}"><summary class="g"><span class="n"><b>{{.When}}</b> &nbsp;<span class="muted">{{.Model}}{{with .Note}}, {{.}}{{end}}</span></span>{{range .Lanes}}{{template "lane" .}}{{end}}</summary><div class="in">
+{{- range .Suites}}
+<details{{if .Open}} open{{end}}><summary class="g"><span class="n">{{.Name}} &nbsp;<span class="small muted">cases/{{$.Kind}}/{{.Name}}/</span></span>
+{{- range .Lanes}}{{if .Ran}}<div>{{template "lane" .}}{{template "spend" .}}</div>{{else}}{{template "lane" .}}{{end}}{{end}}</summary><div class="case">
+{{- range .Cases}}
+<div class="g"><span class="name">{{.ID}}{{with .Repo}}<div class="small muted">{{template "source" .}}</div>{{end}}</span>{{range .Results}}{{template "result" .}}{{end}}</div>
+{{- end}}</div></details>
+{{- end}}
+<div class="g"><span class="plain muted">Whole run</span>{{range .Lanes}}{{template "spend" .}}{{end}}</div>
+{{- if .Compare}}
+<div class="g small"><span class="plain"><a href="/diff?kind={{$.Kind}}&launch={{.ID}}">Compare flow with no flow</a></span><span></span><span></span></div>
+{{- end}}</div></details>
+{{- end}}
+<script>` + historyJS + `</script>
+{{- end}}
+</body></html>`))
+
+const historyCSS = `
+:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--border:#e5e7eb;--panel:#f9fafb;--bad:#b91c1c;--ok:#047857;--warn:#92400e;--accent:#2563eb;--m0:#2563eb;--m1:#c2410c;--m2:#0f766e}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--fg:#f3f4f6;--muted:#9ca3af;--border:#262a33;--panel:#171a21;--bad:#f87171;--ok:#34d399;--warn:#fbbf24;--accent:#60a5fa;--m0:#60a5fa;--m1:#fb923c;--m2:#2dd4bf}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:900px;padding:24px 20px 60px;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+header{display:flex;justify-content:space-between;align-items:baseline}h1{font-size:16px;margin:0}
+.pages{display:flex;gap:18px;margin-right:auto;margin-left:28px}.pages a{color:var(--muted)}.pages a[aria-current]{color:var(--fg);font-weight:600}
+.empty{margin-top:56px;max-width:560px}.empty h2{font-size:20px;margin:0 0 6px}.empty h3{font-size:13px;margin:18px 0 2px}.empty p{margin:0}.empty li{overflow-wrap:anywhere}.empty ul{margin:0;padding:0;list-style:none}
+.muted{color:var(--muted)}.small{font-size:12px}.worse{color:var(--bad)}.better{color:var(--ok)}.warn{color:var(--warn)}
+.top{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-top:28px;min-height:76px}
+.big{font-size:44px;font-weight:650;line-height:1;letter-spacing:-.02em}.top .line{margin-top:8px}
+.tabs{display:flex;gap:18px}.tabs a{color:var(--muted);padding:2px 0;border-bottom:2px solid transparent}
+.tabs a:hover{text-decoration:none;color:var(--fg)}.tabs a[aria-current]{color:var(--fg);font-weight:600;border-color:var(--fg)}
+#chart{display:grid;gap:28px;margin-top:14px}#chart.two{grid-template-columns:1fr 1fr}#chart .note{grid-column:1/-1;margin-top:-6px}
+#chart h2{font-size:13px;margin:0 0 2px}svg{display:block;width:100%;height:auto;overflow:visible}
+svg text{fill:var(--muted);font-size:11px}svg .end{fill:var(--fg);font-weight:600}
+svg .grid{stroke:var(--border)}svg a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+#tip{position:fixed;pointer-events:none;background:var(--fg);color:var(--bg);font-size:12px;padding:6px 9px;border-radius:6px;max-width:280px;white-space:pre-line;display:none;z-index:2}
+.g{display:grid;grid-template-columns:minmax(0,1fr) 220px 220px;gap:0 16px;align-items:baseline;padding:11px 8px;font-variant-numeric:tabular-nums}
+.cols{margin-top:36px;padding-bottom:6px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)}
+summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}summary:hover{background:var(--panel)}
+summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.n::before{content:"";display:inline-block;width:6px;height:6px;margin:0 9px 2px 1px;border:solid var(--muted);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}details[open]>summary>.n::before{transform:rotate(135deg)}
+.run{border-bottom:1px solid var(--border)}.run[open]{padding-bottom:12px}
+.num{font-weight:600;display:inline-block;min-width:46px}
+.in .g{padding:6px 8px}.in summary .n,.in .plain{padding-left:16px}.case .g{padding:5px 8px}.case .name{padding-left:48px;overflow-wrap:anywhere}
+.res{display:inline-block;min-width:108px}.drift{color:var(--fg);font-weight:600}.h .drift{margin-left:108px}.h{color:var(--muted)}.h b{color:var(--fg);font-weight:600}.h b.f{color:var(--bad)}
+@media(max-width:700px){.g{grid-template-columns:1fr 1fr}.g>:first-child{grid-column:1/-1}.cols>:first-child{display:none}#chart.two{grid-template-columns:1fr}}
+`
+
+const historyJS = `
+const tip = document.getElementById('tip');
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[data-run]');
+  if (!a) return;
+  e.preventDefault();
+  const row = document.getElementById(a.dataset.run);
+  row.open = true;
+  row.scrollIntoView({block: 'center'});
+});
+const show = e => {
+  if (!tip) return;
+  const a = e.target.closest && e.target.closest('[data-tip]');
+  tip.style.display = a ? 'block' : 'none';
+  if (!a) return;
+  tip.textContent = a.dataset.tip;
+  const box = a.getBoundingClientRect();
+  tip.style.left = Math.min(box.left + 18, innerWidth - 290) + 'px';
+  tip.style.top = box.bottom + 4 + 'px';
+};
+document.addEventListener('mouseover', show);
+document.addEventListener('focusin', show);
+`

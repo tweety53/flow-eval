@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -31,7 +32,12 @@ CREATE TABLE IF NOT EXISTS runs (
 	k           INTEGER NOT NULL,
 	started_at  TEXT NOT NULL,
 	finished_at TEXT NOT NULL DEFAULT '',
-	notes       TEXT NOT NULL DEFAULT ''
+	notes       TEXT NOT NULL DEFAULT '',
+	case_kind   TEXT NOT NULL DEFAULT 'generic',
+	launch_id   TEXT NOT NULL DEFAULT '',
+	requested_cases TEXT NOT NULL DEFAULT '',
+	suite_cases INTEGER NOT NULL DEFAULT 0,
+	interrupted INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS trials (
@@ -56,9 +62,11 @@ CREATE TABLE IF NOT EXISTS trials (
 );
 
 CREATE TABLE IF NOT EXISTS baselines (
-	role   TEXT PRIMARY KEY,
-	run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-	set_at TEXT NOT NULL
+	case_kind TEXT NOT NULL,
+	role      TEXT NOT NULL,
+	run_id    TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+	set_at    TEXT NOT NULL,
+	PRIMARY KEY (case_kind, role)
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_role_started ON runs(role, started_at DESC);
@@ -68,6 +76,12 @@ CREATE INDEX IF NOT EXISTS idx_trials_run_case ON trials(run_id, case_id, trial_
 // DefaultDiffMargin is the default score-point threshold used to classify improvements/regressions.
 const DefaultDiffMargin = 2.0
 
+// Verdicts of a diff that has nothing to compare.
+const (
+	VerdictNoSharedCases = "no shared cases"
+	VerdictNotScored     = "not scored" // cases are shared, but none is scored in both runs
+)
+
 // ErrNotFound is returned when a requested run or baseline does not exist.
 var ErrNotFound = errors.New("not found")
 
@@ -75,6 +89,7 @@ const runSummarySelect = `
 		SELECT
 			r.id, r.role, r.flow_role, r.harness, r.model, r.effort, r.prompt_name, r.prompt_hash, r.prompt_text,
 			r.k, r.started_at, r.finished_at, r.notes,
+			r.case_kind, r.launch_id, r.requested_cases, r.suite_cases, r.interrupted,
 			CASE WHEN b.run_id IS NOT NULL THEN 1 ELSE 0 END AS is_baseline,
 			COUNT(DISTINCT t.case_id) AS cases_count,
 			COUNT(t.id) AS trials_total,
@@ -89,7 +104,7 @@ const runSummarySelect = `
 			COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS total_tokens
 		FROM runs r
 		LEFT JOIN trials t ON t.run_id = r.id
-		LEFT JOIN baselines b ON b.role = r.role AND b.run_id = r.id
+		LEFT JOIN baselines b ON b.run_id = r.id
 `
 
 // Store wraps the SQLite database.
@@ -112,6 +127,24 @@ type Run struct {
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at,omitzero"`
 	Notes      string    `json:"notes,omitempty"`
+
+	CaseKind       string   `json:"case_kind"`                 // generic or prod
+	LaunchID       string   `json:"launch_id"`                 // shared by the runs one `run` command records
+	RequestedCases []string `json:"requested_cases,omitempty"` // empty on runs recorded before launches
+	SuiteCases     int      `json:"suite_cases,omitzero"`      // cases the suite held at launch; 0 when not recorded
+	Interrupted    bool     `json:"interrupted,omitzero"`
+}
+
+// Launch is the runs of one case kind that one `run` command recorded.
+type Launch struct {
+	ID   string
+	Runs []LaunchRun
+}
+
+// LaunchRun is a run with its trials, without the trials' output, patch, details, and log.
+type LaunchRun struct {
+	Run
+	Trials []Trial
 }
 
 // Trial is one recorded execution of a case within a run.
@@ -207,7 +240,7 @@ type RunDiff struct {
 	Base          RunSummary `json:"base"`
 	Cand          RunSummary `json:"cand"`
 	Margin        float64    `json:"margin"`
-	Verdict       string     `json:"verdict"` // "improved", "regressed", "same"
+	Verdict       string     `json:"verdict"` // "improved", "regressed", "same", or a Verdict constant
 	ScoreDelta    float64    `json:"score_delta"`
 	PassRateDelta float64    `json:"pass_rate_delta"`
 	CostDeltaUSD  float64    `json:"cost_delta_usd"`
@@ -225,15 +258,16 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("create db dir: %w", err)
 		}
 	}
-	db, err := sql.Open("sqlite", path)
+	// The only transaction is the migration's, which must hold the write lock before it reads.
+	db, err := sql.Open("sqlite", path+"?_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1) // SQLite serializes writers; one pooled connection avoids SQLITE_BUSY.
 	for _, pragma := range []string{
+		"PRAGMA busy_timeout=5000;", // first, so the others wait for a process holding the lock
 		"PRAGMA journal_mode=WAL;",
 		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
 	} {
 		if _, err := db.Exec(pragma); err != nil {
 			db.Close()
@@ -244,43 +278,146 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
-	if err := migrateRunsColumns(db); err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("migrate runs columns: %w", err)
+		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	return &Store{db: db}, nil
 }
 
-func migrateRunsColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(runs)`)
+// _schemaVersion is the user_version of a database migrate has nothing to do for.
+const _schemaVersion = 1
+
+// migrate brings a database written by an earlier version to the current schema, in one transaction.
+// PRAGMA user_version tells whether that is done, so an up-to-date database is only read.
+func migrate(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version >= _schemaVersion {
+		return nil
+	}
+	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
-	existing := map[string]bool{}
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull int
-		var dflt sql.NullString
-		var pk int
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
-		}
-		existing[name] = true
+	defer tx.Rollback() // no-op after Commit
+	runs, err := columns(tx, "runs")
+	if err != nil {
+		return err
 	}
-	rows.Close()
-	for _, col := range []struct {
-		name string
-		ddl  string
-	}{
-		{"flow_role", `ALTER TABLE runs ADD COLUMN flow_role TEXT NOT NULL DEFAULT ''`},
-		{"prompt_text", `ALTER TABLE runs ADD COLUMN prompt_text TEXT NOT NULL DEFAULT ''`},
+	for _, col := range []struct{ name, ddl string }{
+		{"flow_role", `TEXT NOT NULL DEFAULT ''`},
+		{"prompt_text", `TEXT NOT NULL DEFAULT ''`},
+		{"case_kind", `TEXT NOT NULL DEFAULT 'generic'`},
+		{"launch_id", `TEXT NOT NULL DEFAULT ''`},
+		{"requested_cases", `TEXT NOT NULL DEFAULT ''`},
+		{"suite_cases", `INTEGER NOT NULL DEFAULT 0`},
+		{"interrupted", `INTEGER NOT NULL DEFAULT 0`},
 	} {
-		if !existing[col.name] {
-			if _, err := db.Exec(col.ddl); err != nil {
+		if !runs[col.name] {
+			if _, err := tx.Exec(`ALTER TABLE runs ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
 				return err
 			}
+		}
+	}
+	if !runs["launch_id"] {
+		if err := groupOldRuns(tx); err != nil {
+			return err
+		}
+	}
+	baselines, err := columns(tx, "baselines")
+	if err != nil {
+		return err
+	}
+	if !baselines["case_kind"] {
+		if _, err := tx.Exec(`
+			ALTER TABLE baselines RENAME TO baselines_by_role;
+			CREATE TABLE baselines (
+				case_kind TEXT NOT NULL,
+				role      TEXT NOT NULL,
+				run_id    TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+				set_at    TEXT NOT NULL,
+				PRIMARY KEY (case_kind, role)
+			);
+			INSERT INTO baselines (case_kind, role, run_id, set_at)
+				SELECT 'generic', role, run_id, set_at FROM baselines_by_role;
+			DROP TABLE baselines_by_role;`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_runs_kind_launch ON runs(case_kind, launch_id, started_at)`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, _schemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func columns(tx *sql.Tx, table string) (map[string]bool, error) {
+	rows, err := tx.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out[name] = true
+	}
+	return out, rows.Err()
+}
+
+// _oldLaunchGap bounds how long after a launch's first run an old run can still belong to it.
+const _oldLaunchGap = 10 * time.Minute
+
+// groupOldRuns gives runs recorded before launches existed a launch id: runs of different suites
+// with the same harness, model, effort, and flow side, started within _oldLaunchGap of the first,
+// were one sitting and share that first run's id. Every other run is a launch of its own.
+func groupOldRuns(tx *sql.Tx) error {
+	rows, err := tx.Query(`
+		SELECT id, role, harness || '|' || model || '|' || effort || '|' || (flow_role <> ''), started_at
+		FROM runs ORDER BY started_at, id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type open struct {
+		id    string
+		start time.Time
+		roles map[string]bool
+	}
+	latest := map[string]*open{}
+	launchOf := map[string]string{}
+	for rows.Next() {
+		var id, role, key, started string
+		if err := rows.Scan(&id, &role, &key, &started); err != nil {
+			return err
+		}
+		at, err := time.Parse(time.RFC3339Nano, started)
+		if err != nil {
+			return fmt.Errorf("run %s: %w", id, err)
+		}
+		l := latest[key]
+		if l == nil || l.roles[role] || at.Sub(l.start) > _oldLaunchGap {
+			l = &open{id: id, start: at, roles: map[string]bool{}}
+			latest[key] = l
+		}
+		l.roles[role] = true
+		launchOf[id] = l.id
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, launch := range launchOf {
+		if _, err := tx.Exec(`UPDATE runs SET launch_id = ? WHERE id = ?`, launch, id); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -289,17 +426,20 @@ func migrateRunsColumns(db *sql.DB) error {
 // Close closes the underlying SQLite connection.
 func (s *Store) Close() error { return s.db.Close() }
 
-// CreateRun inserts a new run row.
+// CreateRun inserts a new run row. An empty case kind is generic; an empty launch id makes the run
+// a launch of its own.
 func (s *Store) CreateRun(ctx context.Context, r Run) error {
 	var finished string
 	if !r.FinishedAt.IsZero() {
 		finished = r.FinishedAt.UTC().Format(time.RFC3339Nano)
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO runs (id, role, flow_role, harness, model, effort, prompt_name, prompt_hash, prompt_text, k, started_at, finished_at, notes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO runs (id, role, flow_role, harness, model, effort, prompt_name, prompt_hash, prompt_text, k, started_at, finished_at, notes,
+			case_kind, launch_id, requested_cases, suite_cases, interrupted)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Role, r.FlowRole, r.Harness, r.Model, r.Effort, r.PromptName, r.PromptHash, r.PromptText, r.K,
 		r.StartedAt.UTC().Format(time.RFC3339Nano), finished, r.Notes,
+		cmp.Or(r.CaseKind, "generic"), cmp.Or(r.LaunchID, r.ID), strings.Join(r.RequestedCases, ","), r.SuiteCases, boolInt(r.Interrupted),
 	)
 	if err != nil {
 		return fmt.Errorf("create run %s: %w", r.ID, err)
@@ -307,10 +447,10 @@ func (s *Store) CreateRun(ctx context.Context, r Run) error {
 	return nil
 }
 
-// FinishRun stamps finished_at on an existing run.
-func (s *Store) FinishRun(ctx context.Context, id string, finishedAt time.Time) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE runs SET finished_at = ? WHERE id = ?`,
-		finishedAt.UTC().Format(time.RFC3339Nano), id)
+// FinishRun stamps finished_at on an existing run and records whether it was interrupted.
+func (s *Store) FinishRun(ctx context.Context, id string, finishedAt time.Time, interrupted bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE runs SET finished_at = ?, interrupted = ? WHERE id = ?`,
+		finishedAt.UTC().Format(time.RFC3339Nano), boolInt(interrupted), id)
 	if err != nil {
 		return fmt.Errorf("finish run %s: %w", id, err)
 	}
@@ -352,21 +492,23 @@ func (s *Store) RecordTrial(ctx context.Context, t Trial) error {
 	return nil
 }
 
-// ListRuns returns aggregated run summaries newest-first, optionally filtered by role.
-func (s *Store) ListRuns(ctx context.Context, role string, limit int) ([]RunSummary, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	query := runSummarySelect
-	var args []any
-	if role != "" {
-		query += " WHERE r.role = ?"
-		args = append(args, role)
-	}
-	query += " GROUP BY r.id ORDER BY r.started_at DESC, r.id DESC LIMIT ?"
-	args = append(args, limit)
+// RunFilter selects runs; an empty field does not filter. Limit defaults to 100.
+type RunFilter struct {
+	Kind     string
+	Role     string
+	LaunchID string
+	Limit    int
+}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+// ListRuns returns the selected runs' aggregated summaries, newest first.
+func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]RunSummary, error) {
+	if f.Limit <= 0 {
+		f.Limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, runSummarySelect+`
+		WHERE (? = '' OR r.case_kind = ?) AND (? = '' OR r.role = ?) AND (? = '' OR r.launch_id = ?)
+		GROUP BY r.id ORDER BY r.started_at DESC, r.id DESC LIMIT ?`,
+		f.Kind, f.Kind, f.Role, f.Role, f.LaunchID, f.LaunchID, f.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("list runs: %w", err)
 	}
@@ -381,6 +523,104 @@ func (s *Store) ListRuns(ctx context.Context, role string, limit int) ([]RunSumm
 		out = append(out, rs)
 	}
 	return out, rows.Err()
+}
+
+// History returns the latest limit launches of a case kind, oldest first, each with its runs in
+// start order and their trials.
+func (s *Store) History(ctx context.Context, kind string, limit int) ([]Launch, error) {
+	const latest = `
+		SELECT launch_id, MIN(started_at) AS launched FROM runs WHERE case_kind = ?1
+		GROUP BY launch_id ORDER BY launched DESC, launch_id DESC LIMIT ?2`
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT r.id, r.role, r.flow_role, r.harness, r.model, r.effort, r.prompt_name, r.k, r.started_at, r.finished_at,
+			r.case_kind, r.launch_id, r.requested_cases, r.suite_cases, r.interrupted
+		FROM runs r JOIN (`+latest+`) l ON l.launch_id = r.launch_id
+		WHERE r.case_kind = ?1
+		ORDER BY l.launched, r.launch_id, r.started_at, r.rowid`, kind, limit)
+	if err != nil {
+		return nil, fmt.Errorf("history runs: %w", err)
+	}
+	defer rows.Close()
+	var out []Launch
+	at := map[string][2]int{} // run id -> launch and run index
+	for rows.Next() {
+		var r Run
+		var started, finished, requested string
+		if err := rows.Scan(&r.ID, &r.Role, &r.FlowRole, &r.Harness, &r.Model, &r.Effort, &r.PromptName, &r.K, &started, &finished,
+			&r.CaseKind, &r.LaunchID, &requested, &r.SuiteCases, &r.Interrupted); err != nil {
+			return nil, fmt.Errorf("history runs: %w", err)
+		}
+		r.setStored(started, finished, requested)
+		if len(out) == 0 || out[len(out)-1].ID != r.LaunchID {
+			out = append(out, Launch{ID: r.LaunchID})
+		}
+		l := &out[len(out)-1]
+		at[r.ID] = [2]int{len(out) - 1, len(l.Runs)}
+		l.Runs = append(l.Runs, LaunchRun{Run: r})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("history runs: %w", err)
+	}
+
+	tRows, err := s.db.QueryContext(ctx, `
+		SELECT t.run_id, t.case_id, t.trial_num, t.passed, t.score, t.cost_usd, t.wall_ms, t.infra_error, t.error, t.summary
+		FROM trials t JOIN runs r ON r.id = t.run_id JOIN (`+latest+`) l ON l.launch_id = r.launch_id
+		WHERE r.case_kind = ?1
+		ORDER BY t.run_id, t.case_id, t.trial_num`, kind, limit)
+	if err != nil {
+		return nil, fmt.Errorf("history trials: %w", err)
+	}
+	defer tRows.Close()
+	for tRows.Next() {
+		var t Trial
+		if err := tRows.Scan(&t.RunID, &t.CaseID, &t.TrialNum, &t.Passed, &t.Score, &t.CostUSD, &t.WallMS,
+			&t.InfraError, &t.Error, &t.Summary); err != nil {
+			return nil, fmt.Errorf("history trials: %w", err)
+		}
+		if i, ok := at[t.RunID]; ok { // a run recorded between the two queries has no place yet
+			run := &out[i[0]].Runs[i[1]]
+			run.Trials = append(run.Trials, t)
+		}
+	}
+	if err := tRows.Err(); err != nil {
+		return nil, fmt.Errorf("history trials: %w", err)
+	}
+	return out, nil
+}
+
+// Model is a model at an effort level.
+type Model struct {
+	Name   string
+	Effort string
+}
+
+// Models lists every model that has a run, in order of its first one.
+func (s *Store) Models(ctx context.Context) ([]Model, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT model, effort FROM runs GROUP BY model, effort ORDER BY MIN(started_at), MIN(id)`)
+	if err != nil {
+		return nil, fmt.Errorf("list models: %w", err)
+	}
+	defer rows.Close()
+	var out []Model
+	for rows.Next() {
+		var m Model
+		if err := rows.Scan(&m.Name, &m.Effort); err != nil {
+			return nil, fmt.Errorf("list models: %w", err)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// setStored fills the fields SQLite holds as text.
+func (r *Run) setStored(started, finished, requested string) {
+	r.StartedAt, _ = time.Parse(time.RFC3339Nano, started)
+	if finished != "" {
+		r.FinishedAt, _ = time.Parse(time.RFC3339Nano, finished)
+	}
+	if requested != "" {
+		r.RequestedCases = strings.Split(requested, ",")
+	}
 }
 
 // GetRun returns the full run summary, per-case aggregates, and every trial.
@@ -445,10 +685,10 @@ func (s *Store) DeleteRun(ctx context.Context, id string) error {
 	return nil
 }
 
-// SetBaseline sets the baseline run for the run's role.
+// SetBaseline makes the run the baseline of its case kind and role, and returns both.
 func (s *Store) SetBaseline(ctx context.Context, runID string, now time.Time) (string, error) {
-	var role string
-	err := s.db.QueryRowContext(ctx, `SELECT role FROM runs WHERE id = ?`, runID).Scan(&role)
+	var kind, role string
+	err := s.db.QueryRowContext(ctx, `SELECT case_kind, role FROM runs WHERE id = ?`, runID).Scan(&kind, &role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("run %s: %w", runID, ErrNotFound)
 	}
@@ -456,25 +696,25 @@ func (s *Store) SetBaseline(ctx context.Context, runID string, now time.Time) (s
 		return "", fmt.Errorf("lookup run %s: %w", runID, err)
 	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO baselines (role, run_id, set_at) VALUES (?, ?, ?)
-		ON CONFLICT(role) DO UPDATE SET run_id = excluded.run_id, set_at = excluded.set_at`,
-		role, runID, now.UTC().Format(time.RFC3339Nano),
+		INSERT INTO baselines (case_kind, role, run_id, set_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(case_kind, role) DO UPDATE SET run_id = excluded.run_id, set_at = excluded.set_at`,
+		kind, role, runID, now.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return "", fmt.Errorf("set baseline %s=%s: %w", role, runID, err)
+		return "", fmt.Errorf("set baseline %s %s=%s: %w", kind, role, runID, err)
 	}
-	return role, nil
+	return kind + " " + role, nil
 }
 
-// GetBaseline returns the baseline run ID for role.
-func (s *Store) GetBaseline(ctx context.Context, role string) (string, error) {
+// GetBaseline returns the baseline run ID for a case kind and role.
+func (s *Store) GetBaseline(ctx context.Context, kind, role string) (string, error) {
 	var runID string
-	err := s.db.QueryRowContext(ctx, `SELECT run_id FROM baselines WHERE role = ?`, role).Scan(&runID)
+	err := s.db.QueryRowContext(ctx, `SELECT run_id FROM baselines WHERE case_kind = ? AND role = ?`, kind, role).Scan(&runID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("baseline for %s: %w", role, ErrNotFound)
+		return "", fmt.Errorf("%s baseline for %s: %w", kind, role, ErrNotFound)
 	}
 	if err != nil {
-		return "", fmt.Errorf("get baseline %s: %w", role, err)
+		return "", fmt.Errorf("get %s baseline %s: %w", kind, role, err)
 	}
 	return runID, nil
 }
@@ -496,6 +736,10 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 	if base.Summary.Role != cand.Summary.Role {
 		return RunDiff{}, fmt.Errorf("cannot diff %s (%s) with %s (%s): roles differ",
 			baseID, base.Summary.Role, candID, cand.Summary.Role)
+	}
+	if base.Summary.CaseKind != cand.Summary.CaseKind {
+		return RunDiff{}, fmt.Errorf("cannot diff %s (%s) with %s (%s): case kinds differ",
+			baseID, base.Summary.CaseKind, candID, cand.Summary.CaseKind)
 	}
 
 	baseCases := make(map[string]CaseSummary, len(base.Cases))
@@ -606,6 +850,10 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 
 	hasRegression := slices.ContainsFunc(diff.Cases, func(c CaseDiff) bool { return c.Status == "regressed" })
 	switch {
+	case len(diff.Cases) == 0:
+		diff.Verdict = VerdictNoSharedCases
+	case comparableCases == 0:
+		diff.Verdict = VerdictNotScored
 	case diff.ScoreDelta < -margin || hasRegression:
 		diff.Verdict = "regressed"
 	case diff.ScoreDelta > margin:
@@ -682,12 +930,13 @@ type scanner interface {
 
 func scanRunSummary(sc scanner) (RunSummary, error) {
 	var rs RunSummary
-	var started, finished string
+	var started, finished, requested string
 	var isBase int
 	var avgWall float64
 	err := sc.Scan(
 		&rs.ID, &rs.Role, &rs.FlowRole, &rs.Harness, &rs.Model, &rs.Effort, &rs.PromptName, &rs.PromptHash, &rs.PromptText,
 		&rs.K, &started, &finished, &rs.Notes,
+		&rs.CaseKind, &rs.LaunchID, &requested, &rs.SuiteCases, &rs.Interrupted,
 		&isBase, &rs.CasesCount, &rs.TrialsTotal, &rs.ValidTrials, &rs.Passes,
 		&rs.InfraErrors, &rs.MeanScore, &rs.TotalCostUSD, &avgWall,
 		&rs.TotalInputTokens, &rs.TotalOutputTokens, &rs.TotalTokens,
@@ -700,10 +949,7 @@ func scanRunSummary(sc scanner) (RunSummary, error) {
 	if rs.ValidTrials > 0 {
 		rs.PassRate = float64(rs.Passes) / float64(rs.ValidTrials)
 	}
-	rs.StartedAt, _ = time.Parse(time.RFC3339Nano, started)
-	if finished != "" {
-		rs.FinishedAt, _ = time.Parse(time.RFC3339Nano, finished)
-	}
+	rs.setStored(started, finished, requested)
 	return rs, nil
 }
 

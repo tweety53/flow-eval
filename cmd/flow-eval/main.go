@@ -3,13 +3,16 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -33,11 +36,11 @@ type command struct {
 }
 
 var commands = []command{
-	{"run", "run eval cases for a role and store results in SQLite", runCmd},
+	{"run", "run eval cases, without and with flow, and store results in SQLite", runCmd},
 	{"list", "list recorded runs with pass rate, score, cost, and baseline", listCmd},
 	{"show", "show structured summary and per-case results for a run", showCmd},
-	{"diff", "compare two runs (or a run against its role baseline)", diffCmd},
-	{"baseline", "baseline set <run-id>: mark a run as its role's baseline", baselineCmd},
+	{"diff", "compare two runs (or a run against the baseline of its case kind and role)", diffCmd},
+	{"baseline", "baseline set <run-id>: mark a run as the baseline of its case kind and role", baselineCmd},
 	{"delete", "delete <run-id>: remove a run and its trials from SQLite", deleteCmd},
 	{"serve", "start local web UI for browsing runs and side-by-side diffs", serveCmd},
 	{"cases", "list and validate eval cases", casesCmd},
@@ -74,19 +77,110 @@ func usage(w io.Writer) {
 	}
 }
 
+// runOptions are the flags that decide which runs a launch holds.
+type runOptions struct {
+	kind      string // all, generic, or prod
+	role      string // "" runs every suite
+	only      string // comma-separated case ids
+	noFlow    bool
+	withFlow  bool
+	flowRole  string // "" is each suite's default
+	prompt    string // custom prompt path
+	root      string
+	promptDir string
+	agentsDir string
+}
+
+// planRuns expands opts into one Config per case kind, suite, and side, holding the cases, prompt,
+// and flow role. A suite with no selected case is left out.
+func planRuns(opts runOptions) ([]run.Config, error) {
+	if (opts.flowRole != "" || opts.prompt != "") && opts.role == "" {
+		return nil, errors.New("--flow-role and --prompt need --role")
+	}
+	if opts.flowRole != "" && opts.noFlow {
+		return nil, errors.New("--flow-role cannot be used with --flow=false")
+	}
+	all, invalid, err := cases.LoadAll(opts.root, opts.kind, opts.role)
+	if err != nil {
+		return nil, err
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("invalid cases:\n%w", errors.Join(invalid...))
+	}
+	selected, err := cases.Filter(all, opts.only)
+	if err != nil {
+		return nil, err
+	}
+	if len(selected) == 0 {
+		return nil, fmt.Errorf("no %s cases to run in %s", strings.TrimSpace(opts.kind+" "+opts.role), opts.root)
+	}
+	in := func(cs []cases.Case, kind, role string) []cases.Case {
+		return slices.DeleteFunc(slices.Clone(cs), func(c cases.Case) bool { return c.Kind != kind || c.Role != role })
+	}
+	var out []run.Config
+	for _, kind := range cases.Kinds {
+		for _, role := range cases.Roles {
+			suite := in(selected, kind, role)
+			if len(suite) == 0 {
+				continue
+			}
+			var flowRoles []string
+			if opts.noFlow {
+				flowRoles = append(flowRoles, "")
+			}
+			if opts.withFlow {
+				flowRoles = append(flowRoles, cmp.Or(opts.flowRole, prompts.DefaultFlowRole(role)))
+			}
+			for _, flowRole := range flowRoles {
+				prompt, err := prompts.Resolve(role, flowRole, opts.prompt, opts.promptDir, opts.agentsDir)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, run.Config{
+					CaseKind: kind, SuiteCases: len(in(all, kind, role)), Role: role, FlowRole: flowRole,
+					PromptName: prompt.Name, PromptText: prompt.Text, Cases: suite,
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+// sideFlag registers --flow on fs and returns, for after parsing, which sides a launch runs: both,
+// unless --flow names one, a --flow-role is given (flow), or a custom prompt is (the basic side,
+// whose prompt it replaces).
+func sideFlag(fs *flag.FlagSet) func(flowRole, prompt string) (noFlow, withFlow bool) {
+	flow := fs.Bool("flow", false, "run only the /flow prompts; --flow=false runs only the basic ones (default: both)")
+	return func(flowRole, prompt string) (noFlow, withFlow bool) {
+		given := false
+		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "flow" })
+		switch {
+		case given:
+			return !*flow, *flow
+		case flowRole != "":
+			return false, true
+		case prompt != "":
+			return true, false
+		default:
+			return true, true
+		}
+	}
+}
+
 func runCmd(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	role := fs.String("role", "", "role: impl, review, or visual")
-	useFlow := fs.Bool("flow", false, "use the default /flow prompt for --role (implementer, review-primary, or visual-verify)")
-	flowRole := fs.String("flow-role", "", "specific /flow role prompt (implementer, review-primary, review-test-proof, visual-verify)")
+	kind := fs.String("cases-kind", cases.KindGeneric, "which cases to run: all, generic, or prod")
+	role := fs.String("role", "", "run one suite only: impl, review, or visual (default: every suite)")
+	pickSides := sideFlag(fs)
+	flowRole := fs.String("flow-role", "", "run only this /flow role prompt (implementer, review-primary, review-test-proof, visual-verify); needs --role")
 	harnessName := fs.String("harness", "claude", "harness: claude or agy")
 	model := fs.String("model", "", "model name (e.g. sonnet, haiku, opus)")
 	effort := fs.String("effort", "low", "effort level")
 	k := fs.Int("k", 1, "trials per case")
 	parallel := fs.Int("parallel", 2, "concurrent trials")
-	only := fs.String("cases", "", "comma-separated case IDs (default: all for role)")
+	only := fs.String("cases", "", "comma-separated case IDs (default: all)")
 	root := fs.String("root", "cases", "cases root directory")
-	promptPath := fs.String("prompt", "", "custom prompt template path (overrides basic and --flow)")
+	promptPath := fs.String("prompt", "", "custom prompt template path, run as one side and left out of health; needs --role")
 	agentsDir := fs.String("agents", "../agents", "agents repo checkout used to capture live /flow prompts at run time")
 	dbPath := fs.String("db", defaultDB, "SQLite database path")
 	judgeHarnessName := fs.String("judge-harness", "claude", "harness used by the review judge: claude or agy")
@@ -98,8 +192,8 @@ func runCmd(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *role == "" || *model == "" {
-		fmt.Fprintln(os.Stderr, "flow-eval run: --role and --model are required")
+	if *model == "" {
+		fmt.Fprintln(os.Stderr, "flow-eval run: --model is required")
 		fs.Usage()
 		return 2
 	}
@@ -108,31 +202,17 @@ func runCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
 		return 2
 	}
-	loaded, invalid, err := cases.LoadAll(*root, *role)
+	jh, err := harness.New(*judgeHarnessName)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
+		fmt.Fprintf(os.Stderr, "flow-eval run: invalid --judge-harness: %v\n", err)
 		return 2
 	}
-	if len(invalid) > 0 {
-		for _, e := range invalid {
-			fmt.Fprintf(os.Stderr, "invalid case: %v\n", e)
-		}
-		return 2
+	opts := runOptions{
+		kind: *kind, role: *role, only: *only, flowRole: strings.TrimSpace(*flowRole), prompt: *promptPath,
+		root: *root, promptDir: "prompts", agentsDir: *agentsDir,
 	}
-	selected, err := cases.Filter(loaded, *only)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
-		return 2
-	}
-	if len(selected) == 0 {
-		fmt.Fprintf(os.Stderr, "flow-eval run: no cases found for role %q in %s\n", *role, *root)
-		return 2
-	}
-	resolvedFlowRole := strings.TrimSpace(*flowRole)
-	if *useFlow && resolvedFlowRole == "" {
-		resolvedFlowRole = prompts.DefaultFlowRole(*role)
-	}
-	resolvedPrompt, err := prompts.Resolve(*role, resolvedFlowRole, *promptPath, "prompts", *agentsDir)
+	opts.noFlow, opts.withFlow = pickSides(opts.flowRole, opts.prompt)
+	cfgs, err := planRuns(opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
 		return 2
@@ -145,70 +225,61 @@ func runCmd(args []string) int {
 	}
 	defer st.Close()
 
-	var judge grade.Judge
-	if *role == "review" {
-		jh, err := harness.New(*judgeHarnessName)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "flow-eval run: invalid --judge-harness: %v\n", err)
-			return 2
-		}
-		judge = grade.HarnessJudge{
-			Harness: jh,
-			Model:   *judgeModel,
-			Effort:  *judgeEffort,
-		}
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	id, err := run.Execute(ctx, run.Config{
-		Role:       *role,
-		FlowRole:   resolvedFlowRole,
-		Harness:    h,
-		Model:      *model,
-		Effort:     *effort,
-		PromptName: resolvedPrompt.Name,
-		PromptText: resolvedPrompt.Text,
-		K:          *k,
-		Parallel:   *parallel,
-		Timeout:    *timeout,
-		Cases:      selected,
-		Store:      st,
-		Judge:      judge,
-		Notes:      *notes,
-		OnProgress: func(done, total int, t store.Trial) {
+	for i := range cfgs {
+		cfg := &cfgs[i]
+		cfg.Harness, cfg.Model, cfg.Effort = h, *model, *effort
+		cfg.K, cfg.Parallel, cfg.Timeout = *k, *parallel, *timeout
+		cfg.Store, cfg.Notes = st, *notes
+		cfg.Judge = grade.HarnessJudge{Harness: jh, Model: *judgeModel, Effort: *judgeEffort}
+		label := fmt.Sprintf("%s %s, %s", cfg.CaseKind, cfg.Role, cmp.Or(cfg.FlowRole, "no flow"))
+		cfg.OnProgress = func(done, total int, t store.Trial) {
 			status := "PASS"
 			if t.InfraError {
 				status = "INFRA"
 			} else if !t.Passed {
 				status = "FAIL"
 			}
-			fmt.Fprintf(os.Stderr, "[%d/%d] %s #%d: %s (%.1f, %.1fs)\n",
-				done, total, t.CaseID, t.TrialNum, status, t.Score, float64(t.WallMS)/1000)
-		},
-	})
+			fmt.Fprintf(os.Stderr, "[%s %d/%d] %s #%d: %s (%.1f, %.1fs)\n",
+				label, done, total, t.CaseID, t.TrialNum, status, t.Score, float64(t.WallMS)/1000)
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	ids, err := run.Launch(ctx, cfgs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
 		return 2
 	}
-	detail, err := st.GetRun(context.Background(), id)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
-		return 2
+	for _, id := range ids {
+		detail, err := st.GetRun(context.Background(), id)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
+			return 2
+		}
+		fmt.Println()
+		report.WriteRunDetail(os.Stdout, detail)
 	}
-	fmt.Println()
-	report.WriteRunDetail(os.Stdout, detail)
 	return 0
 }
 
 func listCmd(args []string) int {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
+	kind := fs.String("cases-kind", cases.KindAll, "filter by case kind: all, generic, or prod")
 	role := fs.String("role", "", "filter by role")
 	limit := fs.Int("limit", 50, "max runs to show")
 	asJSON := fs.Bool("json", false, "output JSON")
 	dbPath := fs.String("db", defaultDB, "SQLite database path")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	switch *kind {
+	case cases.KindAll:
+		*kind = ""
+	case cases.KindGeneric, cases.KindProd:
+	default:
+		fmt.Fprintf(os.Stderr, "flow-eval list: unknown --cases-kind %q: want all, generic, or prod\n", *kind)
 		return 2
 	}
 	st, err := store.Open(*dbPath)
@@ -218,7 +289,7 @@ func listCmd(args []string) int {
 	}
 	defer st.Close()
 
-	runs, err := st.ListRuns(context.Background(), *role, *limit)
+	runs, err := st.ListRuns(context.Background(), store.RunFilter{Kind: *kind, Role: *role, Limit: *limit})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "flow-eval list: %v\n", err)
 		return 2
@@ -297,7 +368,7 @@ func diffCmd(args []string) int {
 			fmt.Fprintf(os.Stderr, "flow-eval diff: %v\n", err)
 			return 2
 		}
-		baseID, err = st.GetBaseline(ctx, detail.Summary.Role)
+		baseID, err = st.GetBaseline(ctx, detail.Summary.CaseKind, detail.Summary.Role)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "flow-eval diff: %v (pass both <base-id> and <cand-id>)\n", err)
 			return 2
@@ -324,10 +395,15 @@ func diffCmd(args []string) int {
 	} else {
 		report.WriteRunDiff(os.Stdout, diff)
 	}
-	if diff.Verdict == "regressed" {
+	switch diff.Verdict {
+	case "regressed":
 		return 1
+	case store.VerdictNoSharedCases, store.VerdictNotScored:
+		fmt.Fprintf(os.Stderr, "flow-eval diff: nothing to compare: %s\n", diff.Verdict)
+		return 2
+	default:
+		return 0
 	}
-	return 0
 }
 
 func baselineCmd(args []string) int {
@@ -347,12 +423,12 @@ func baselineCmd(args []string) int {
 	}
 	defer st.Close()
 
-	role, err := st.SetBaseline(context.Background(), fs.Arg(1), time.Now())
+	suite, err := st.SetBaseline(context.Background(), fs.Arg(1), time.Now())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "flow-eval baseline: %v\n", err)
 		return 2
 	}
-	fmt.Printf("baseline for %s set to %s\n", role, fs.Arg(1))
+	fmt.Printf("baseline for %s set to %s\n", suite, fs.Arg(1))
 	return 0
 }
 
@@ -385,7 +461,12 @@ func serveCmd(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8787", "listen address")
 	dbPath := fs.String("db", defaultDB, "SQLite database path")
+	root := fs.String("root", "cases", "cases root directory")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if _, _, err := cases.LoadAll(*root, cases.KindAll, ""); err != nil {
+		fmt.Fprintf(os.Stderr, "flow-eval serve: %v\n", err)
 		return 2
 	}
 	st, err := store.Open(*dbPath)
@@ -401,7 +482,7 @@ func serveCmd(args []string) int {
 	fmt.Printf("flow-eval dashboard listening on http://%s (db: %s)\n", *addr, *dbPath)
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           report.NewHandler(st),
+		Handler:           report.NewHandler(st, *root),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -427,13 +508,14 @@ func serveCmd(args []string) int {
 
 func casesCmd(args []string) int {
 	fs := flag.NewFlagSet("cases", flag.ContinueOnError)
+	kind := fs.String("cases-kind", cases.KindAll, "filter by case kind: all, generic, or prod")
 	role := fs.String("role", "", "filter by role")
 	root := fs.String("root", "cases", "cases directory")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	valid, invalid, err := cases.LoadAll(*root, *role)
+	valid, invalid, err := cases.LoadAll(*root, *kind, *role)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "flow-eval cases: %v\n", err)
 		return 2
@@ -445,9 +527,9 @@ func casesCmd(args []string) int {
 		}
 	} else {
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "ROLE\tID\tTITLE\tTAGS")
+		fmt.Fprintln(tw, "KIND\tROLE\tID\tTITLE\tTAGS")
 		for _, c := range valid {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", c.Role, c.ID, c.Title, strings.Join(c.Tags, ","))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Kind, c.Role, c.ID, c.Title, strings.Join(c.Tags, ","))
 		}
 		tw.Flush()
 	}

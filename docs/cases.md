@@ -1,11 +1,18 @@
 # Authoring Eval Cases
 
-Every case is a self-contained directory under `cases/<role>/<id>/` with zero external repo dependencies.
+Every case is a self-contained directory under `cases/<kind>/<role>/<id>/` with zero external repo dependencies.
+
+`<kind>` is decided by the folder:
+
+- `generic`: invented cases that check a basic skill.
+- `prod`: cases taken from real flow runs. See [Prod cases](#prod-cases).
+
+An id must be unique across both kinds; the loader rejects a prod case that reuses a generic id.
 
 ## `impl` case
 
 ```text
-cases/impl/<id>/
+cases/<kind>/impl/<id>/
   case.json     # id, role ("impl"), title, description, tags, verify ([]string), files ([]string)
   task.md       # concise engineering specification
   fixture/      # minimal project copied into a fresh git-initialized temp dir
@@ -15,7 +22,7 @@ cases/impl/<id>/
 ## `review` case
 
 ```text
-cases/review/<id>/
+cases/<kind>/review/<id>/
   case.json     # id, role ("review"), title, description, tags
   diff.patch    # focused unified diff (40–100 lines)
   labels.json   # {"defects": [{"id": "D1", "file": "...", "line": 42, "severity": "critical|important", "summary": "..."}]}
@@ -26,12 +33,29 @@ Use `"defects": []` for clean-diff control cases to measure false-positive rate.
 ## `visual` case
 
 ```text
-cases/visual/<id>/
+cases/<kind>/visual/<id>/
   case.json     # id, role ("visual"), title, description, tags
   mockup.png    # reference design
   capture.png   # rendered capture
   labels.json   # {"verdict": "match"|"mismatch", "defects": [{"summary": "..."}]}
 ```
+
+## Prod cases
+
+An agent writes a prod case by hand, and only when the operator asks for one and has approved that
+case first. Nothing is collected or added automatically.
+
+1. Show the operator the material (for a visual case, both images), the verdict, and the defects. Wait for approval.
+2. Create `cases/prod/<role>/<id>/` with the files its role needs, listed above.
+3. In `case.json`, set `id` (the directory name), `role`, `title`, and `source`:
+   `{"repo": "<repository>", "change": "<Jira key or change name>"}`. The Prod page shows `source.repo`.
+   Put the branch, the commit, and any difference that is test data rather than a defect in `description`.
+4. In `labels.json`, list only the approved defects.
+5. Validate, then commit. Do not run an eval on the case unless the operator asks for it.
+
+[`kan-1290-ca5-change-days`](../cases/prod/visual/kan-1290-ca5-change-days/case.json) is an example.
+
+## Validate
 
 Validate all cases with:
 

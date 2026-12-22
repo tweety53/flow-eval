@@ -2,59 +2,26 @@ package report
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
+	"slices"
 	"strings"
 
+	"github.com/tweety53/flow-eval/internal/cases"
 	"github.com/tweety53/flow-eval/internal/store"
 )
 
-// NewHandler returns an HTTP handler serving the local SQLite-backed eval dashboard,
-// run detail pages, side-by-side diff view, and JSON API endpoints.
-func NewHandler(st *store.Store) http.Handler {
+// NewHandler returns an HTTP handler serving the Generic and Prod history pages, run detail pages,
+// the side-by-side diff view, and JSON API endpoints. casesRoot is read on every history request,
+// so a case added while serving shows up at once.
+func NewHandler(st *store.Store, casesRoot string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		role := r.URL.Query().Get("role")
-		runs, err := st.ListRuns(r.Context(), role, 200)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		baselines := map[string]string{}
-		var baselineRuns, otherRuns []store.RunSummary
-		basicPair := map[string]string{} // flow run ID -> matching basic run ID (same role+model, else same role)
-		flowPair := map[string]string{}  // basic run ID -> matching flow run ID (same role+model, else same role)
-		for _, rn := range runs {
-			if rn.IsBaseline {
-				baselines[rn.Role] = rn.ID
-				baselineRuns = append(baselineRuns, rn)
-			} else {
-				otherRuns = append(otherRuns, rn)
-			}
-		}
-		for _, rn := range runs {
-			if rn.FlowRole != "" {
-				basicPair[rn.ID] = findCounterpart(runs, rn, false)
-			} else {
-				flowPair[rn.ID] = findCounterpart(runs, rn, true)
-			}
-		}
-		renderHTML(w, indexTmpl, struct {
-			Role         string
-			Runs         []store.RunSummary
-			BaselineRuns []store.RunSummary
-			OtherRuns    []store.RunSummary
-			Baselines    map[string]string
-			BasicPair    map[string]string
-			FlowPair     map[string]string
-		}{role, runs, baselineRuns, otherRuns, baselines, basicPair, flowPair})
-	})
+	mux.HandleFunc("GET /{$}", historyHandler(st, casesRoot, cases.KindGeneric))
+	mux.HandleFunc("GET /prod", historyHandler(st, casesRoot, cases.KindProd))
 
 	mux.HandleFunc("GET /runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
@@ -67,94 +34,19 @@ func NewHandler(st *store.Store) http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		baseID, _ := st.GetBaseline(r.Context(), detail.Summary.Role)
+		baseID, _ := st.GetBaseline(r.Context(), detail.Summary.CaseKind, detail.Summary.Role)
 		renderHTML(w, runTmpl, struct {
 			store.RunDetail
 			RoleBaseline string
 		}{detail, baseID})
 	})
 
-	mux.HandleFunc("GET /diff", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		roleFilter := strings.TrimSpace(r.URL.Query().Get("role"))
-		baseID := strings.TrimSpace(r.URL.Query().Get("base"))
-		candID := strings.TrimSpace(r.URL.Query().Get("cand"))
-
-		allRuns, err := st.ListRuns(ctx, "", 200)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		// Auto-resolve role and baseline when partial/empty params are passed.
-		if candID != "" && baseID == "" {
-			if det, err := st.GetRun(ctx, candID); err == nil {
-				roleFilter = det.Summary.Role
-				if b, err := st.GetBaseline(ctx, roleFilter); err == nil && b != candID {
-					baseID = b
-				}
-			}
-		}
-		if roleFilter == "" && candID != "" {
-			if det, err := st.GetRun(ctx, candID); err == nil {
-				roleFilter = det.Summary.Role
-			}
-		}
-		if roleFilter == "" && baseID != "" {
-			if det, err := st.GetRun(ctx, baseID); err == nil {
-				roleFilter = det.Summary.Role
-			}
-		}
-
-		// Group runs by role to auto-pick a sensible pair when landing on /diff directly.
-		byRole := map[string][]store.RunSummary{}
-		for _, rn := range allRuns {
-			byRole[rn.Role] = append(byRole[rn.Role], rn)
-		}
-		if roleFilter == "" {
-			for _, candidateRole := range []string{"review", "impl", "visual"} {
-				if len(byRole[candidateRole]) >= 2 {
-					roleFilter = candidateRole
-					break
-				}
-			}
-			if roleFilter == "" && len(allRuns) > 0 {
-				roleFilter = allRuns[0].Role
-			}
-		}
-		roleRuns := byRole[roleFilter]
-		if baseID == "" && candID == "" && len(roleRuns) >= 2 {
-			// Default: baseline (or older run) vs newest candidate.
-			candID = roleRuns[0].ID
-			if b, err := st.GetBaseline(ctx, roleFilter); err == nil && b != candID {
-				baseID = b
-			} else {
-				baseID = roleRuns[1].ID
-			}
-		}
-
-		data := struct {
-			Role     string
-			RoleRuns []store.RunSummary
-			BaseID   string
-			CandID   string
-			Diff     *store.RunDiff
-			Error    string
-		}{Role: roleFilter, RoleRuns: roleRuns, BaseID: baseID, CandID: candID}
-
-		if baseID != "" && candID != "" {
-			d, err := st.DiffRuns(ctx, baseID, candID, store.DefaultDiffMargin)
-			if err != nil {
-				data.Error = err.Error()
-			} else {
-				data.Diff = &d
-			}
-		}
-		renderHTML(w, diffTmpl, data)
-	})
+	mux.HandleFunc("GET /diff", diffHandler(st))
 
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, r *http.Request) {
-		runs, err := st.ListRuns(r.Context(), r.URL.Query().Get("role"), 200)
+		runs, err := st.ListRuns(r.Context(), store.RunFilter{
+			Kind: r.URL.Query().Get("kind"), Role: r.URL.Query().Get("role"), Limit: 200,
+		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -176,25 +68,135 @@ func NewHandler(st *store.Store) http.Handler {
 	return mux
 }
 
-func findCounterpart(runs []store.RunSummary, target store.RunSummary, wantFlow bool) string {
-	// Prefer same role + same model first; fall back to same role.
-	fallback := ""
-	for _, r := range runs {
-		if r.ID == target.ID || r.Role != target.Role {
+// diffPage is the compare page's data.
+type diffPage struct {
+	Kind     string
+	Role     string
+	LaunchID string // set when the page compares the two sides of one launch
+	Roles    []string
+	RoleRuns []store.RunSummary
+	BaseID   string
+	CandID   string
+	Diff     *store.RunDiff
+	Error    string
+}
+
+// diffHandler compares two runs picked by ?base= and ?cand=, the two sides of ?launch=, or, with
+// neither, the newest run of a role with its baseline or the run before it.
+func diffHandler(st *store.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		page := diffPage{
+			Kind:     strings.TrimSpace(q.Get("kind")),
+			Role:     strings.TrimSpace(q.Get("role")),
+			LaunchID: strings.TrimSpace(q.Get("launch")),
+			Roles:    cases.Roles,
+			BaseID:   strings.TrimSpace(q.Get("base")),
+			CandID:   strings.TrimSpace(q.Get("cand")),
+		}
+		if err := page.fill(r.Context(), st); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		renderHTML(w, diffTmpl, page)
+	}
+}
+
+func (p *diffPage) fill(ctx context.Context, st *store.Store) error {
+	// A named run decides the kind and role; a missing one is reported by DiffRuns below.
+	for _, id := range []string{p.CandID, p.BaseID} {
+		if id == "" {
 			continue
 		}
-		isFlow := r.FlowRole != ""
-		if isFlow != wantFlow {
+		detail, err := st.GetRun(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
-		if r.Model == target.Model {
-			return r.ID
+		if err != nil {
+			return err
 		}
-		if fallback == "" {
-			fallback = r.ID
+		p.Kind, p.Role = detail.Summary.CaseKind, detail.Summary.Role
+		break
+	}
+	p.Kind = cmp.Or(p.Kind, cases.KindGeneric)
+
+	runs, err := st.ListRuns(ctx, store.RunFilter{Kind: p.Kind, LaunchID: p.LaunchID, Limit: 200})
+	if err != nil {
+		return err
+	}
+	if p.LaunchID != "" {
+		p.pickLaunchSides(runs)
+		if p.Error != "" {
+			return nil
 		}
 	}
-	return fallback
+	byRole := map[string][]store.RunSummary{}
+	for _, rn := range runs {
+		byRole[rn.Role] = append(byRole[rn.Role], rn)
+	}
+	if p.Role == "" {
+		for _, role := range cases.Roles {
+			if len(byRole[role]) >= 2 {
+				p.Role = role
+				break
+			}
+		}
+		if p.Role == "" && len(runs) > 0 {
+			p.Role = runs[0].Role
+		}
+	}
+	p.RoleRuns = byRole[p.Role]
+
+	baseline, err := st.GetBaseline(ctx, p.Kind, p.Role)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if p.BaseID == "" && p.CandID == "" && len(p.RoleRuns) >= 2 {
+		p.CandID = p.RoleRuns[0].ID
+		if baseline == "" || baseline == p.CandID {
+			p.BaseID = p.RoleRuns[1].ID
+		}
+	}
+	if p.BaseID == "" && p.CandID != "" && baseline != p.CandID {
+		p.BaseID = baseline
+	}
+	if p.BaseID == "" || p.CandID == "" {
+		return nil
+	}
+	d, err := st.DiffRuns(ctx, p.BaseID, p.CandID, store.DefaultDiffMargin)
+	if err != nil {
+		p.Error = err.Error()
+		return nil
+	}
+	p.Diff = &d
+	return nil
+}
+
+// pickLaunchSides points the page at the no-flow and flow runs among runs, one launch's, and narrows the role
+// links to the suites that ran on both sides.
+func (p *diffPage) pickLaunchSides(runs []store.RunSummary) {
+	base, cand := map[string]string{}, map[string]string{}
+	for _, rn := range runs {
+		if rn.FlowRole == "" {
+			base[rn.Role] = rn.ID
+		} else {
+			cand[rn.Role] = rn.ID
+		}
+	}
+	p.Roles = nil
+	for _, role := range cases.Roles {
+		if base[role] != "" && cand[role] != "" {
+			p.Roles = append(p.Roles, role)
+		}
+	}
+	if len(p.Roles) == 0 {
+		p.Error = "launch " + p.LaunchID + " has no suite with both a flow and a no-flow run"
+		return
+	}
+	if !slices.Contains(p.Roles, p.Role) {
+		p.Role = p.Roles[0]
+	}
+	p.BaseID, p.CandID = base[p.Role], cand[p.Role]
 }
 
 func renderHTML(w http.ResponseWriter, tmpl *template.Template, data any) {
@@ -208,6 +210,13 @@ func renderHTML(w http.ResponseWriter, tmpl *template.Template, data any) {
 }
 
 var funcMap = template.FuncMap{
+	"home": func(kind string) string {
+		if kind == cases.KindProd {
+			return "/prod"
+		}
+		return "/"
+	},
+	"upper":     strings.ToUpper,
 	"pct":       func(v float64) string { return fmt.Sprintf("%.0f%%", v*100) },
 	"sec":       func(ms int64) string { return fmt.Sprintf("%.1fs", float64(ms)/1000) },
 	"money":     func(v float64) string { return fmt.Sprintf("$%.4f", v) },
@@ -324,149 +333,16 @@ details { margin: 10px 0; border: 1px solid var(--border); border-radius: 8px; p
 summary { cursor: pointer; font-weight: 600; }
 `
 
-var indexTmpl = template.Must(template.New("index").Funcs(funcMap).Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>flow-eval</title><style>` + baseCSS + `</style></head>
-<body>
-<header>
-  <h1>flow-eval</h1>
-  <nav>
-    <a href="/" class="{{if eq .Role ""}}active{{end}}">All</a>
-    <a href="/?role=impl" class="{{if eq .Role "impl"}}active{{end}}">impl</a>
-    <a href="/?role=review" class="{{if eq .Role "review"}}active{{end}}">review</a>
-    <a href="/?role=visual" class="{{if eq .Role "visual"}}active{{end}}">visual</a>
-    <a href="/diff">Compare Runs</a>
-  </nav>
-</header>
-{{if not .Runs}}
-<p class="muted">No runs recorded yet. Run <code>flow-eval run ...</code> to populate the database.</p>
-{{else}}
-<div class="toolbar">
-  <span id="pickHint" class="muted small">Check any 2 runs of the same role to compare side-by-side, or click <strong>vs basic</strong> / <strong>vs baseline</strong>.</span>
-  <button id="compareBtn" class="btn primary" disabled>Compare selected (0/2)</button>
-</div>
-{{if .BaselineRuns}}
-<h2>Baselines</h2>
-<table>
-  <thead>
-    <tr><th style="width:28px"></th><th>Model / Prompt</th><th>Role</th><th>Pass</th><th>Score</th><th>Est. Cost</th><th>Tokens</th><th>Avg Wall</th><th>Compare</th></tr>
-  </thead>
-  <tbody>
-  {{range .BaselineRuns}}
-  {{$basic := index $.BasicPair .ID}}
-  {{$flow := index $.FlowPair .ID}}
-  <tr class="run-row" data-role="{{.Role}}" data-id="{{.ID}}">
-    <td><input type="checkbox" class="pick" data-id="{{.ID}}" data-role="{{.Role}}" data-ts="{{.StartedAt.UnixNano}}"></td>
-    <td>
-      <a href="/runs/{{.ID}}"><strong>{{.Model}}</strong></a>
-      <span class="muted small">({{.Effort}})</span>
-      {{if .FlowRole}}<span class="badge flow">flow: {{.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}}
-      <span class="badge base">★ baseline</span>
-      <div class="muted small">{{.StartedAt.Format "Jan 02 15:04"}} · {{.Harness}}{{if .PromptName}} · {{.PromptName}} ({{shortHash .PromptHash}}){{end}}</div>
-    </td>
-    <td><span class="badge role">{{.Role}}</span></td>
-    <td>{{.Passes}}/{{.ValidTrials}} <span class="muted small">({{pct .PassRate}})</span></td>
-    <td><strong>{{printf "%.1f" .MeanScore}}</strong></td>
-    <td>{{money .TotalCostUSD}}</td>
-    <td><strong>{{tok .TotalTokens}}</strong><div class="muted small">{{tok .TotalInputTokens}} in · {{tok .TotalOutputTokens}} out</div></td>
-    <td>{{sec .AvgWallMS}}</td>
-    <td style="white-space:nowrap">
-      {{if $basic}}<a class="btn primary" href="/diff?role={{.Role}}&base={{$basic}}&cand={{.ID}}">vs basic</a>
-      {{else if $flow}}<a class="btn primary" href="/diff?role={{.Role}}&base={{.ID}}&cand={{$flow}}">vs flow</a>
-      {{else}}<a class="btn" href="/diff?role={{.Role}}&cand={{.ID}}">diff</a>{{end}}
-    </td>
-  </tr>
-  {{end}}
-  </tbody>
-</table>
-{{end}}
-{{if .OtherRuns}}
-<h2>Runs</h2>
-<table>
-  <thead>
-    <tr><th style="width:28px"></th><th>Model / Prompt</th><th>Role</th><th>Pass</th><th>Score</th><th>Est. Cost</th><th>Tokens</th><th>Avg Wall</th><th>Compare</th></tr>
-  </thead>
-  <tbody>
-  {{range .OtherRuns}}
-  {{$base := index $.Baselines .Role}}
-  {{$basic := index $.BasicPair .ID}}
-  {{$flow := index $.FlowPair .ID}}
-  <tr class="run-row" data-role="{{.Role}}" data-id="{{.ID}}">
-    <td><input type="checkbox" class="pick" data-id="{{.ID}}" data-role="{{.Role}}" data-ts="{{.StartedAt.UnixNano}}"></td>
-    <td>
-      <a href="/runs/{{.ID}}"><strong>{{.Model}}</strong></a>
-      <span class="muted small">({{.Effort}})</span>
-      {{if .FlowRole}}<span class="badge flow">flow: {{.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}}
-      <div class="muted small">{{.StartedAt.Format "Jan 02 15:04"}} · {{.Harness}}{{if .PromptName}} · {{.PromptName}} ({{shortHash .PromptHash}}){{end}}</div>
-    </td>
-    <td><span class="badge role">{{.Role}}</span></td>
-    <td>{{.Passes}}/{{.ValidTrials}} <span class="muted small">({{pct .PassRate}})</span></td>
-    <td><strong>{{printf "%.1f" .MeanScore}}</strong></td>
-    <td>{{money .TotalCostUSD}}</td>
-    <td><strong>{{tok .TotalTokens}}</strong><div class="muted small">{{tok .TotalInputTokens}} in · {{tok .TotalOutputTokens}} out</div></td>
-    <td>{{sec .AvgWallMS}}</td>
-    <td style="white-space:nowrap">
-      {{if $basic}}
-        <a class="btn primary" href="/diff?role={{.Role}}&base={{$basic}}&cand={{.ID}}">vs basic</a>
-      {{else if $flow}}
-        <a class="btn primary" href="/diff?role={{.Role}}&base={{.ID}}&cand={{$flow}}">vs flow</a>
-      {{end}}
-      {{if and $base (ne $base .ID)}}
-        <a class="btn" href="/diff?role={{.Role}}&base={{$base}}&cand={{.ID}}">vs baseline</a>
-      {{else if and (not $basic) (not $flow)}}
-        <a class="btn" href="/diff?role={{.Role}}&cand={{.ID}}">diff</a>
-      {{end}}
-    </td>
-  </tr>
-  {{end}}
-  </tbody>
-</table>
-{{end}}
-<script>
-const boxes = [...document.querySelectorAll('.pick')];
-const btn = document.getElementById('compareBtn');
-const hint = document.getElementById('pickHint');
-function sync() {
-  const checked = boxes.filter(b => b.checked);
-  const role = checked.length ? checked[0].dataset.role : '';
-  boxes.forEach(b => {
-    const row = b.closest('tr');
-    const otherRole = Boolean(role && b.dataset.role !== role);
-    const full = checked.length >= 2 && !b.checked;
-    b.disabled = otherRole || full;
-    if (row) {
-      row.classList.toggle('selected', b.checked);
-      row.classList.toggle('dimmed', otherRole);
-    }
-  });
-  btn.disabled = checked.length !== 2;
-  btn.textContent = checked.length === 2 ? 'Compare 2 selected →' : 'Compare selected (' + checked.length + '/2)';
-  if (checked.length === 1) {
-    hint.textContent = 'Select one more ' + role + ' run to compare (other roles disabled).';
-  } else {
-    hint.innerHTML = 'Check any 2 runs of the same role to compare side-by-side, or click <strong>vs basic</strong> / <strong>vs baseline</strong>.';
-  }
-}
-boxes.forEach(b => b.addEventListener('change', sync));
-btn.addEventListener('click', () => {
-  const checked = boxes.filter(x => x.checked).sort((a, b) => Number(a.dataset.ts) - Number(b.dataset.ts));
-  if (checked.length !== 2) return;
-  window.location.href = '/diff?role=' + encodeURIComponent(checked[0].dataset.role) +
-    '&base=' + encodeURIComponent(checked[0].dataset.id) + '&cand=' + encodeURIComponent(checked[1].dataset.id);
-});
-</script>
-{{end}}
-</body></html>`))
-
 var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>{{.Summary.Model}} — flow-eval</title><style>` + baseCSS + `</style></head>
 <body>
 <header>
   <div>
     <h1>{{.Summary.Model}} <span class="muted small">({{.Summary.Effort}})</span> {{if .Summary.FlowRole}}<span class="badge flow">flow: {{.Summary.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} {{if .Summary.IsBaseline}}<span class="badge base">★ baseline</span>{{end}}</h1>
-    <div class="muted small">{{.Summary.Role}} · {{.Summary.Harness}} · {{.Summary.StartedAt.Format "Jan 02 15:04"}} · <code>{{.Summary.ID}}</code></div>
+    <div class="muted small">{{.Summary.CaseKind}} {{.Summary.Role}} · {{.Summary.Harness}} · {{.Summary.StartedAt.Format "Jan 02 15:04"}} · <code>{{.Summary.ID}}</code></div>
   </div>
   <nav>
-    <a href="/">← All Runs</a>
+    <a href="{{home .Summary.CaseKind}}">← All Runs</a>
     {{if and .RoleBaseline (ne .RoleBaseline .Summary.ID)}}
       <a class="btn primary" href="/diff?role={{.Summary.Role}}&base={{.RoleBaseline}}&cand={{.Summary.ID}}">Compare vs baseline →</a>
     {{else}}
@@ -504,7 +380,7 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`<!doctype 
 </table>
 <h2>Trials</h2>
 {{range .Trials}}
-<details>
+<details{{if eq .TrialNum 1}} id="case-{{.CaseID}}"{{end}}>
   <summary>{{.CaseID}} #{{.TrialNum}} — {{if .InfraError}}<span class="badge warn">INFRA</span>{{else if .Passed}}<span class="badge ok">PASS</span>{{else}}<span class="badge bad">FAIL</span>{{end}} score {{printf "%.1f" .Score}} · {{money .CostUSD}} · {{sec .WallMS}} · {{tok .InputTokens}} in / {{tok .OutputTokens}} out</summary>
   {{if .Summary}}<p>{{.Summary}}</p>{{end}}
   {{if .Error}}<pre>{{.Error}}</pre>{{end}}
@@ -513,24 +389,29 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`<!doctype 
   {{if .VerifyLog}}<h4>Verify Log</h4><pre>{{.VerifyLog}}</pre>{{end}}
 </details>
 {{end}}
+<script>
+const linked = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+if (linked) { linked.open = true; linked.scrollIntoView(); }
+</script>
 </body></html>`))
 
 var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Compare Runs — flow-eval</title><style>` + baseCSS + `</style></head>
 <body>
 <header>
-  <h1>Compare Runs</h1>
+  <h1>Compare Runs <span class="muted small">{{.Kind}} cases</span></h1>
   <nav>
-    <a href="/">← All Runs</a>
-    <a href="/diff?role=impl" class="{{if eq .Role "impl"}}active{{end}}">impl</a>
-    <a href="/diff?role=review" class="{{if eq .Role "review"}}active{{end}}">review</a>
-    <a href="/diff?role=visual" class="{{if eq .Role "visual"}}active{{end}}">visual</a>
+    <a href="{{home .Kind}}">← All Runs</a>
+    {{range .Roles}}
+    <a href="/diff?kind={{$.Kind}}&role={{.}}{{if $.LaunchID}}&launch={{$.LaunchID}}{{end}}" class="{{if eq $.Role .}}active{{end}}">{{.}}</a>
+    {{end}}
   </nav>
 </header>
-{{if lt (len .RoleRuns) 2}}
-  <p class="muted">Need at least 2 <strong>{{.Role}}</strong> runs to compare (currently {{len .RoleRuns}}). Run another model or effort to compare side by side.</p>
+{{if .Error}}{{else if lt (len .RoleRuns) 2}}
+  <p class="muted">Need at least 2 <strong>{{.Kind}} {{.Role}}</strong> runs to compare (currently {{len .RoleRuns}}). Run another model or effort to compare side by side.</p>
 {{else}}
 <form class="picker" method="get" action="/diff">
+  <input type="hidden" name="kind" value="{{.Kind}}">
   <input type="hidden" name="role" value="{{.Role}}">
   <label>Base ({{.Role}})
     <select name="base" onchange="this.form.submit()">
@@ -554,7 +435,7 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
 <div class="cards">
   <div class="card">
     <div class="label">Verdict</div>
-    <div class="value">{{if eq .Verdict "improved"}}<span class="good">IMPROVED</span>{{else if eq .Verdict "regressed"}}<span class="bad">REGRESSED</span>{{else}}SAME{{end}}</div>
+    <div class="value">{{if eq .Verdict "improved"}}<span class="good">IMPROVED</span>{{else if eq .Verdict "regressed"}}<span class="bad">REGRESSED</span>{{else if eq .Verdict "same"}}SAME{{else}}<span class="neutral">{{upper .Verdict}}</span>{{end}}</div>
     <div class="sub">{{len .Cases}} shared cases</div>
   </div>
   <div class="card">

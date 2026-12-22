@@ -1,0 +1,317 @@
+package report
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/tweety53/flow-eval/internal/cases"
+	"github.com/tweety53/flow-eval/internal/prompts"
+	"github.com/tweety53/flow-eval/internal/store"
+)
+
+const (
+	_historyLaunches = 200                 // launches a page reads and shows
+	_modelExpiry     = 30 * 24 * time.Hour // a model not run for this long no longer counts
+	_scoreMargin     = 2                   // points a score must move by to count as a change
+	_driftPercent    = 20                  // time or price change worth naming
+)
+
+// The two sides of a launch, in column order.
+const (
+	noFlow = iota
+	withFlow
+	sides
+)
+
+var _sideNames = [sides]string{"No flow", "Flow"}
+
+type caseKey struct{ suite, id string }
+
+// cellStatus says how a case's result compares with the previous scored result of the same case,
+// model, and side.
+type cellStatus int
+
+const (
+	statusUnscored cellStatus = iota
+	statusFirst
+	statusFirstFail
+	statusSame
+	statusStillFailing
+	statusWorse
+	statusBetter
+)
+
+// cell is one case's result on one side of a launch.
+type cell struct {
+	runID      string
+	when       time.Time
+	scored     bool
+	pass       bool // more than half of the scored trials passed
+	score      float64
+	sec        float64 // average per trial
+	cost       float64 // all trials
+	trials     int
+	why        string
+	status     cellStatus
+	prev       *cell // previous scored result; nil when there is none
+	pastScores []string
+}
+
+func (c *cell) costPerTrial() float64 { return c.cost / float64(c.trials) }
+
+// launch is one row of the history: every run one `run` command recorded for one case kind.
+type launch struct {
+	id     string
+	when   time.Time
+	model  string // model and effort, as shown
+	series string // results are compared and counted within one series
+	health bool   // false for a run of a custom prompt or a flow role other than its suite's default
+	note   string
+	cells  [sides]map[caseKey]*cell
+	runs   [sides]map[string]string // suite -> run id
+	ids    map[string][]string      // suite -> case ids run or requested, sorted
+}
+
+// newHistory turns stored launches, oldest first, into rows. all holds the kind's current cases.
+func newHistory(stored []store.Launch, all []cases.Case) []*launch {
+	suiteHasCases := map[string]bool{}
+	for _, c := range all {
+		suiteHasCases[c.Role] = true
+	}
+	latest := map[resultKey]*cell{}
+	var out []*launch
+	for _, s := range stored {
+		l := newLaunch(s, suiteHasCases)
+		for side := range sides {
+			for key, c := range l.cells[side] {
+				k := resultKey{l.series, side, key}
+				c.compare(latest[k])
+				if c.scored {
+					latest[k] = c
+				}
+			}
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+func newLaunch(s store.Launch, suiteHasCases map[string]bool) *launch {
+	first := s.Runs[0]
+	l := &launch{
+		id: s.ID, when: first.StartedAt, model: modelLabel(first.Model, first.Effort), health: true,
+		ids: map[string][]string{},
+	}
+	l.series = l.model
+	for side := range sides {
+		l.cells[side], l.runs[side] = map[caseKey]*cell{}, map[string]string{}
+	}
+	ids := map[string]map[string]bool{}
+	var variant []string // what sets the launch apart from a stock one
+	var partial, interrupted, unfinished bool
+	for _, r := range s.Runs {
+		side := noFlow
+		if r.FlowRole != "" {
+			side = withFlow
+			if r.FlowRole != prompts.DefaultFlowRole(r.Role) {
+				variant = append(variant, r.FlowRole)
+			}
+		}
+		if prompts.IsCustom(r.Role, r.PromptName) {
+			variant = append(variant, "prompt "+r.PromptName)
+		}
+		l.runs[side][r.Role] = r.ID
+		if ids[r.Role] == nil {
+			ids[r.Role] = map[string]bool{}
+		}
+		for _, id := range r.RequestedCases {
+			ids[r.Role][id] = true
+		}
+		byCase := map[string][]store.Trial{}
+		for _, t := range r.Trials {
+			byCase[t.CaseID] = append(byCase[t.CaseID], t)
+		}
+		for id, trials := range byCase {
+			ids[r.Role][id] = true
+			l.cells[side][caseKey{r.Role, id}] = newCell(r.Run, trials)
+		}
+		partial = partial || len(r.RequestedCases) < r.SuiteCases
+		interrupted = interrupted || r.Interrupted
+		unfinished = unfinished || r.FinishedAt.IsZero()
+	}
+
+	var ran, notes []string
+	total, missing := 0, false
+	for _, suite := range cases.Roles {
+		if set, ok := ids[suite]; ok {
+			ran = append(ran, suite)
+			l.ids[suite] = slices.Sorted(maps.Keys(set))
+			total += len(set)
+		} else if suiteHasCases[suite] {
+			missing = true
+		}
+	}
+	switch {
+	case partial:
+		notes = append(notes, plural(total, "case"))
+	case missing:
+		notes = append(notes, strings.Join(ran, " and ")+" only")
+	}
+	if len(variant) > 0 {
+		l.health = false
+		l.series = strings.Join(append([]string{l.model}, variant...), ", ")
+		notes = append(notes, variant...)
+	}
+	switch {
+	case interrupted:
+		notes = append(notes, "interrupted")
+	case unfinished:
+		notes = append(notes, "not finished")
+	}
+	l.note = strings.Join(notes, ", ")
+	return l
+}
+
+// newCell sums up one case's trials in run r.
+func newCell(r store.Run, trials []store.Trial) *cell {
+	c := &cell{runID: r.ID, when: r.StartedAt, trials: len(trials)}
+	var scored, passed int
+	var worst *store.Trial // explains the result better than the trial that ran first
+	for i, t := range trials {
+		c.cost += t.CostUSD
+		if t.InfraError {
+			continue
+		}
+		scored++
+		c.score += t.Score
+		c.sec += float64(t.WallMS) / 1000
+		if t.Passed {
+			passed++
+		}
+		if worst == nil || t.Score < worst.Score {
+			worst = &trials[i]
+		}
+	}
+	if scored == 0 {
+		c.sec = float64(trials[0].WallMS) / 1000
+		c.why = trials[0].Error
+		return c
+	}
+	c.scored = true
+	c.score /= float64(scored)
+	c.sec /= float64(scored)
+	c.pass = passed*2 > scored
+	c.why = cmp.Or(worst.Summary, worst.Error)
+	return c
+}
+
+// compare sets c's status against prev, the previous scored result or nil.
+func (c *cell) compare(prev *cell) {
+	c.prev = prev
+	if prev != nil {
+		c.pastScores = append(slices.Clone(prev.pastScores), fmt.Sprintf("%s: %.0f", shortTime(prev.when), prev.score))
+		c.pastScores = c.pastScores[max(0, len(c.pastScores)-5):]
+	}
+	switch {
+	case !c.scored:
+		c.status = statusUnscored
+	case prev == nil && c.pass:
+		c.status = statusFirst
+	case prev == nil:
+		c.status = statusFirstFail
+	case prev.pass && !c.pass:
+		c.status = statusWorse
+	case !prev.pass && c.pass:
+		c.status = statusBetter
+	case c.score-prev.score < -_scoreMargin:
+		c.status = statusWorse
+	case c.score-prev.score > _scoreMargin:
+		c.status = statusBetter
+	case c.pass:
+		c.status = statusSame
+	default:
+		c.status = statusStillFailing
+	}
+}
+
+// resultKey names one case's results for a model on a side.
+type resultKey struct {
+	series string
+	side   int
+	key    caseKey
+}
+
+// health tells which cases pass by each one's latest scored result, as launches are added oldest
+// first. Only stock launches and cases that still exist count, and a model drops out _modelExpiry
+// after its last launch.
+type health struct {
+	current map[caseKey]bool
+	latest  map[resultKey]bool
+	lastRun map[string]time.Time
+}
+
+func newHealth(all []cases.Case) *health {
+	h := &health{current: map[caseKey]bool{}, latest: map[resultKey]bool{}, lastRun: map[string]time.Time{}}
+	for _, c := range all {
+		h.current[caseKey{c.Role, c.ID}] = true
+	}
+	return h
+}
+
+func (h *health) add(l *launch) {
+	if !l.health {
+		return
+	}
+	h.lastRun[l.series] = l.when
+	for side := range sides {
+		for key, c := range l.cells[side] {
+			if c.scored && h.current[key] {
+				h.latest[resultKey{l.series, side, key}] = c.pass
+			}
+		}
+	}
+	maps.DeleteFunc(h.lastRun, func(_ string, last time.Time) bool { return l.when.Sub(last) > _modelExpiry })
+	maps.DeleteFunc(h.latest, func(k resultKey, _ bool) bool { return h.lastRun[k.series].IsZero() })
+}
+
+// share is the percentage of the wanted results that pass; ok is false when there is none.
+func (h *health) share(want func(resultKey) bool) (percent float64, ok bool) {
+	n, passed := 0, 0
+	for k, pass := range h.latest {
+		if !want(k) {
+			continue
+		}
+		n++
+		if pass {
+			passed++
+		}
+	}
+	if n == 0 {
+		return 0, false
+	}
+	return 100 * float64(passed) / float64(n), true
+}
+
+// modelLabel joins model and effort, unless the model name already ends in the effort.
+func modelLabel(model, effort string) string {
+	if effort == "" || strings.HasSuffix(model, "-"+effort) {
+		return model
+	}
+	return model + " " + effort
+}
+
+func shortTime(t time.Time) string { return t.Format("2 Jan 15:04") }
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+func wholePercent(v float64) string { return fmt.Sprintf("%.0f%%", math.Round(v)) }

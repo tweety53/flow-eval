@@ -1,0 +1,16 @@
+{
+  "id": "kan-1290-ca5-change-days",
+  "role": "visual",
+  "title": "Change days sheet: heading, subtitle and date field depart from the mockup",
+  "description": "Frame CA5 against a pre-fix capture of gymie-frontend on branch feature/templates (app code around 21590d94f, inferred from timestamps). The cycle name, stats, dates, days-a-week options, footer count and missing status bar are test data or state, not defects.",
+  "tags": [
+    "mismatch",
+    "typography",
+    "copy",
+    "shape"
+  ],
+  "source": {
+    "repo": "gymie",
+    "change": "KAN-1290"
+  }
+}

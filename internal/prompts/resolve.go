@@ -33,6 +33,15 @@ func DefaultFlowRole(role string) string {
 	}
 }
 
+// _flowPrefix starts the name of every prompt captured from the agents checkout.
+const _flowPrefix = "agents@"
+
+// IsCustom reports whether name, a Resolved.Name stored for a run of role, came from a custom path
+// rather than the basic or a /flow prompt. A run stored without a name is not custom.
+func IsCustom(role, name string) bool {
+	return name != "" && !strings.HasPrefix(name, _flowPrefix) && name != filepath.Join("prompts", role+".md")
+}
+
 // Resolve captures the prompt text at run time:
 //   - If customPath is set, reads customPath verbatim.
 //   - Else if flowRole is set, reads the live /flow prompt file(s) from agentsDir, stamps the
@@ -122,7 +131,7 @@ Return ONLY valid JSON matching this schema:
 	}
 	b.WriteString(suffix)
 
-	name := fmt.Sprintf("agents@%s:%s", sha, label)
+	name := fmt.Sprintf(_flowPrefix+"%s:%s", sha, label)
 	return wrap(name, b.String()), nil
 }
 
