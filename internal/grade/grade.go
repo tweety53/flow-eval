@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -102,8 +103,8 @@ Candidate review:
 	if err != nil {
 		return ReviewJudgeOutput{}, resp.CostUSD, err
 	}
-	var out ReviewJudgeOutput
-	if err := unmarshalJSONBlock(resp.Text, &out); err != nil {
+	out, err := UnmarshalJSONBlock[ReviewJudgeOutput](resp.Text)
+	if err != nil {
 		return ReviewJudgeOutput{}, resp.CostUSD, fmt.Errorf("parse judge json: %w (raw: %s)", err, resp.Text)
 	}
 	return out, resp.CostUSD, nil
@@ -253,8 +254,8 @@ func GradeVisual(c cases.Case, report string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	var got VisualOutput
-	if err := unmarshalJSONBlock(report, &got); err != nil {
+	got, err := UnmarshalJSONBlock[VisualOutput](report)
+	if err != nil {
 		// Fallback to plain "verdict: match|mismatch" line.
 		lower := strings.ToLower(report)
 		switch {
@@ -297,23 +298,27 @@ func escapeTag(s, tag string) string {
 	return strings.ReplaceAll(s, "</"+tag+">", "&lt;/"+tag+"&gt;")
 }
 
-func unmarshalJSONBlock(raw string, dst any) error {
+// UnmarshalJSONBlock decodes the last JSON object in raw that fits T, skipping any prose around it.
+func UnmarshalJSONBlock[T any](raw string) (T, error) {
+	// Each attempt starts afresh: a failed one leaves what it had read in its target.
+	decode := func(s string) (v T, ok bool) {
+		err := json.Unmarshal([]byte(s), &v)
+		return v, err == nil
+	}
 	s := strings.TrimSpace(raw)
-	if err := json.Unmarshal([]byte(s), dst); err == nil {
-		return nil
+	if v, ok := decode(s); ok {
+		return v, nil
 	}
 	// Scan candidate JSON objects from the end so braces in preceding prose do not break parsing.
 	for end := strings.LastIndex(s, "}"); end > 0; end = strings.LastIndex(s[:end], "}") {
 		for start := strings.LastIndex(s[:end], "{"); start >= 0; start = strings.LastIndex(s[:start], "{") {
-			if err := json.Unmarshal([]byte(s[start:end+1]), dst); err == nil {
-				return nil
-			}
-			if start == 0 {
-				break
+			if v, ok := decode(s[start : end+1]); ok {
+				return v, nil
 			}
 		}
 	}
-	return fmt.Errorf("no valid JSON object found")
+	var none T
+	return none, errors.New("no valid JSON object found")
 }
 
 func runCmd(ctx context.Context, dir, name string, args ...string) (string, error) {

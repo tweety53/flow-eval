@@ -24,6 +24,7 @@ type historyPage struct {
 	// Head and Charts are empty while nothing is scored.
 	Head   *headView
 	Charts []chartView
+	Judge  string // says whose price the charts show; "" while they show none
 	Rows   []rowView
 
 	Empty *emptyView // set instead of all of the above while there is no run
@@ -35,11 +36,6 @@ type headView struct {
 	Previous bool // false on the first run
 	Flow     string
 	NoFlow   string // "" when no case has a result on both sides
-}
-
-type chartView struct {
-	Title string
-	SVG   template.HTML
 }
 
 type emptyView struct {
@@ -72,6 +68,7 @@ type suiteView struct {
 
 type caseView struct {
 	ID      string
+	Path    string // the case's own page, "" when the case is gone
 	Repo    string
 	Results [sides]*resultView // nil when the case did not run on that side
 }
@@ -125,21 +122,21 @@ func historyHandler(st *store.Store, casesRoot, kind string) http.HandlerFunc {
 		for _, problem := range invalid {
 			slog.WarnContext(r.Context(), "invalid case left out", "err", problem)
 		}
-		stored, err := st.History(r.Context(), kind, _historyLaunches)
+		stored, err := st.History(r.Context(), store.HistoryFilter{Kind: kind, Limit: _historyLaunches})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		models, err := st.Models(r.Context())
+		reported, err := st.ReportedModels(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		renderHTML(w, historyTmpl, newHistoryPage(kind, suite, all, newHistory(stored, all), models))
+		renderHTML(w, historyTmpl, newHistoryPage(kind, suite, all, newHistory(stored, all), modelOptions(reported)))
 	}
 }
 
-func newHistoryPage(kind, suite string, all []cases.Case, launches []*launch, models []store.Model) historyPage {
+func newHistoryPage(kind, suite string, all []cases.Case, launches []*launch, options []modelOption) historyPage {
 	page := historyPage{Kind: kind, Suite: suite, Suites: cases.Roles, Sides: _sideNames}
 	if len(launches) == 0 {
 		page.Empty = &emptyView{Count: len(all)}
@@ -151,24 +148,25 @@ func newHistoryPage(kind, suite string, all []cases.Case, launches []*launch, mo
 		}
 		return page
 	}
-	page.fillHealth(all, launches, models)
+	page.fillHealth(all, launches, options)
 	repos := map[caseKey]string{}
 	for _, c := range all {
 		repos[caseKey{c.Role, c.ID}] = c.Source.Repo
 	}
 	for _, l := range slices.Backward(launches) {
-		page.Rows = append(page.Rows, newRow(l, repos))
+		page.Rows = append(page.Rows, newRow(l, kind, repos))
 	}
 	return page
 }
 
 // fillHealth replays the launches to get the health after each one, for the headline and the chart.
-// A model's place in models fixes its colour and mark on both pages and every suite.
-func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, models []store.Model) {
+// Every version of a model counts as that model.
+func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, options []modelOption) {
 	inSuite := func(k resultKey) bool { return p.Suite == "" || k.key.suite == p.Suite }
 	h := newHealth(all)
 	total := chartLine{color: "var(--accent)"}
-	lines := map[string]*[sides]chartLine{}
+	lines := map[string]*[sides][metrics]chartLine{}
+	withJudge := false
 	var shares []float64
 	for i, l := range launches {
 		if !l.health {
@@ -180,37 +178,41 @@ func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, models []
 			continue
 		}
 		shares = append(shares, share)
-		tip := func(value float64, moved string) string {
-			return fmt.Sprintf("%s, %s\n%s passing\n%s", shortTime(l.when), l.model, wholePercent(value), moved)
-		}
+		tip := func(text string) string { return fmt.Sprintf("%s, %s\n%s", shortTime(l.when), l.model, text) }
+		passTip := func(value float64, moved string) string { return tip(wholePercent(value) + " passing\n" + moved) }
 		if p.Suite == "" {
-			total.points = append(total.points, chartPoint{i, share, tip(share, l.moved("", noFlow, withFlow))})
+			total.points = append(total.points, chartPoint{i, share, passTip(share, l.moved("", noFlow, withFlow))})
 			continue
 		}
 		for side := range sides {
 			if !l.scoredIn(p.Suite, side) {
 				continue
 			}
-			value, ok := h.share(func(k resultKey) bool { return inSuite(k) && k.series == l.series && k.side == side })
+			own := func(k resultKey) bool { return inSuite(k) && k.series == l.series && k.side == side }
+			value, ok := h.share(own)
 			if !ok {
 				continue
 			}
 			if lines[l.series] == nil {
-				lines[l.series] = &[sides]chartLine{}
+				lines[l.series] = &[sides][metrics]chartLine{}
 			}
-			line := &lines[l.series][side]
-			line.points = append(line.points, chartPoint{i, value, tip(value, l.moved(p.Suite, side))})
+			usd, sec, judged := h.spend(own)
+			withJudge = withJudge || judged
+			for m, point := range [metrics]chartPoint{
+				passing: {i, value, passTip(value, l.moved(p.Suite, side))},
+				pricing: {i, usd, tip(price(usd) + " per case" + inclJudge(judged))},
+				timing:  {i, sec, tip(seconds(sec) + " per case")},
+			} {
+				line := &lines[l.series][side][m]
+				line.points = append(line.points, point)
+			}
 		}
 	}
 	if len(shares) == 0 {
 		return
 	}
 
-	now := shares[len(shares)-1]
-	p.Head = &headView{Share: wholePercent(now), Previous: len(shares) > 1}
-	if p.Head.Previous {
-		p.Head.Change = int(math.Round(now) - math.Round(shares[len(shares)-2]))
-	}
+	p.Head = newHead(shares)
 	// Flow against no flow is fair only over the cases a model has a result for on both sides.
 	paired := func(side int) func(resultKey) bool {
 		return func(k resultKey) bool {
@@ -228,31 +230,51 @@ func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, models []
 
 	if p.Suite == "" {
 		drawn := []chartLine{total}
-		size := chartSize{w: 860, h: 210, padRight: 24, dateGap: 60, axisBottom: axisBottom(drawn)}
-		p.Charts = []chartView{{SVG: drawChart(launches, drawn, size)}}
+		health := panel{name: "Health", w: 860, h: 210, padRight: 24, dateGap: 60, dates: true, axis: percentAxis(drawn), format: wholePercent}
+		p.Charts = []chartView{{Panels: []panelView{{SVG: drawChart(launches, drawn, health)}}}}
 		return
 	}
-	var drawn [sides][]chartLine
-	for i, m := range models {
-		model := modelLabel(m.Name, m.Effort)
-		if lines[model] == nil || h.lastRun[model].IsZero() { // no result here, or dropped out
+	var drawn sideLines
+	for _, o := range options {
+		model := o.series()
+		if o.version != "" || lines[model] == nil || h.lastRun[model].IsZero() { // no result here, or dropped out
 			continue
 		}
-		for side, line := range lines[model] {
-			if len(line.points) == 0 {
-				continue
+		for side := range sides {
+			for m, line := range lines[model][side] {
+				if len(line.points) == 0 {
+					continue
+				}
+				line.name = lineName(o.row())
+				drawn[side][m] = append(drawn[side][m], line.styled(o.place))
 			}
-			line.name = strings.TrimPrefix(strings.TrimPrefix(model, "gemini-4-"), "claude-")
-			line.color = fmt.Sprintf("var(--m%d)", i%3)
-			line.mark = (i + i/3) % 3 // a fourth model reuses a colour, not its mark
-			drawn[side] = append(drawn[side], line)
 		}
 	}
-	bottom := axisBottom(slices.Concat(drawn[noFlow], drawn[withFlow]))
-	for side := range sides {
-		size := chartSize{w: 416, h: 200, padRight: 136, dateGap: 48, axisBottom: bottom}
-		p.Charts = append(p.Charts, chartView{Title: _sideNames[side], SVG: drawChart(launches, drawn[side], size)})
+	p.Charts = drawSides(launches, drawn, "case", 136)
+	p.Judge = judgeNote(withJudge)
+}
+
+// newHead sums up the shares passing after each run, of which there is at least one.
+func newHead(shares []float64) *headView {
+	now := shares[len(shares)-1]
+	head := &headView{Share: wholePercent(now), Previous: len(shares) > 1}
+	if head.Previous {
+		head.Change = int(math.Round(now) - math.Round(shares[len(shares)-2]))
 	}
+	return head
+}
+
+// lineName shortens a model for a chart's end label.
+func lineName(model string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(model, "gemini-4-"), "claude-")
+}
+
+// judgeNote says whose price a chart shows.
+func judgeNote(withJudge bool) string {
+	if withJudge {
+		return "Price leaves out the judge, except where only the sum was recorded."
+	}
+	return "Price leaves out the judge."
 }
 
 func (l *launch) scoredIn(suite string, side int) bool {
@@ -299,7 +321,7 @@ func (l *launch) keys(suite string) []caseKey {
 	return out
 }
 
-func newRow(l *launch, repos map[caseKey]string) rowView {
+func newRow(l *launch, kind string, repos map[caseKey]string) rowView {
 	row := rowView{ID: l.id, When: shortTime(l.when), Model: l.model, Note: l.note}
 	for side := range sides {
 		row.Lanes[side] = l.lane("", side)
@@ -315,7 +337,11 @@ func newRow(l *launch, repos map[caseKey]string) rowView {
 			suite.Runs[side] = l.runs[side][name]
 		}
 		for _, key := range keys {
-			view := caseView{ID: key.id, Repo: repos[key]}
+			repo, exists := repos[key]
+			view := caseView{ID: key.id, Repo: repo}
+			if exists {
+				view.Path = casePath(kind, key)
+			}
 			for side := range sides {
 				c := l.cells[side][key]
 				if c == nil {
@@ -461,19 +487,20 @@ func price(v float64) string {
 	return fmt.Sprintf("$%.2f", v)
 }
 
-var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
+// _sharedTmpl holds what the history and case pages both show.
+var _sharedTmpl = template.Must(template.New("shared").Funcs(template.FuncMap{
 	"home":   funcMap["home"],
 	"plural": plural,
 	"abs":    func(n int) int { return max(n, -n) },
-}).Parse(`{{define "lane"}}{{if .Ran}}<div><span class="num">{{.Passed}}/{{.Scored}}</span>
-{{- if .Text}} <span class="muted">{{.Text}}</span>{{else}}
-{{- if .Worse}} <span class="worse">▼ {{.Worse}} worse</span>{{end}}
-{{- if .Better}} {{if .Worse}}&nbsp;{{end}}<span class="better">▲ {{.Better}} better</span>{{end}}
-{{- if .Unscored}} {{if or .Worse .Better}}&nbsp;{{end}}<span class="warn">{{.Unscored}} not scored</span>{{end}}{{end}}</div>
-{{- else}}<div class="muted">–</div>{{end}}{{end}}
+}).Parse(`{{define "charts"}}{{range .}}<div>{{with .Title}}<h2>{{.}}</h2>{{end}}
+{{- range .Panels}}{{with .Name}}<div class="p">{{.}}</div>{{end}}{{.SVG}}{{end}}</div>{{end}}{{end}}
 
-{{- define "spend"}}{{if .Ran}}<div class="small muted">{{if .Seconds}}avg {{.Seconds}} · {{end}}{{.Price}} total{{with .Judge}}<div>{{.}}</div>{{end}}{{if .Drift}}<div class="drift">{{.Drift}}</div>{{end}}{{range .Activity}}<div>{{.}}</div>{{end}}</div>
-{{- else}}<div class="muted">–</div>{{end}}{{end}}
+{{- define "since"}}{{if .Previous}} &nbsp;
+{{- if lt .Change 0}}<span class="worse">▼ {{plural (abs .Change) "point"}}</span> <span class="muted">since the previous run</span>
+{{- else if .Change}}<span class="better">▲ {{plural .Change "point"}}</span> <span class="muted">since the previous run</span>
+{{- else}}<span class="muted">no change since the previous run</span>{{end}}{{end}}{{end}}
+
+{{- define "sides"}}{{if .Flow}}<div class="line muted">Flow {{.Flow}}, no flow {{.NoFlow}}</div>{{end}}{{end}}
 
 {{- define "change"}}{{.Was}} → <b{{if not .Pass}} class="f"{{end}}>{{.Score}}</b>{{end}}
 
@@ -490,13 +517,25 @@ var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
 {{- if .Explainable}}<div class="small">{{.Why}} <a href="/runs/{{.RunID}}#case-{{.CaseID}}">Open</a></div>{{end}}</div>
 {{- else}}<div class="h">not run</div>{{end}}{{end}}
 
+{{- define "header"}}<header><h1>flow-eval</h1><nav class="pages" aria-label="Case set"><a href="/"{{if eq .Kind "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq .Kind "prod"}} aria-current="page"{{end}}>Prod</a></nav><a href="/diff?kind={{.Kind}}" class="small">Compare runs</a></header>{{end}}`))
+
+var historyTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("history").Parse(`{{define "lane"}}{{if .Ran}}<div><span class="num">{{.Passed}}/{{.Scored}}</span>
+{{- if .Text}} <span class="muted">{{.Text}}</span>{{else}}
+{{- if .Worse}} <span class="worse">▼ {{.Worse}} worse</span>{{end}}
+{{- if .Better}} {{if .Worse}}&nbsp;{{end}}<span class="better">▲ {{.Better}} better</span>{{end}}
+{{- if .Unscored}} {{if or .Worse .Better}}&nbsp;{{end}}<span class="warn">{{.Unscored}} not scored</span>{{end}}{{end}}</div>
+{{- else}}<div class="muted">–</div>{{end}}{{end}}
+
+{{- define "spend"}}{{if .Ran}}<div class="small muted">{{if .Seconds}}avg {{.Seconds}} · {{end}}{{.Price}} total{{with .Judge}}<div>{{.}}</div>{{end}}{{if .Drift}}<div class="drift">{{.Drift}}</div>{{end}}{{range .Activity}}<div>{{.}}</div>{{end}}</div>
+{{- else}}<div class="muted">–</div>{{end}}{{end}}
+
 {{- define "source"}}from {{.}}{{end -}}
 
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>flow-eval — {{.Kind}} cases</title>
 <style>` + historyCSS + `</style></head><body>
-<header><h1>flow-eval</h1><nav class="pages" aria-label="Case set"><a href="/"{{if eq .Kind "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq .Kind "prod"}} aria-current="page"{{end}}>Prod</a></nav><a href="/diff?kind={{.Kind}}" class="small">Compare runs</a></header>
+{{template "header" .}}
 {{- with .Empty}}
 <div class="empty">
 {{- if .Count}}<h2>{{plural .Count (printf "%s case" $.Kind)}}, not run yet</h2><p class="muted">Health and runs appear here after the first run.</p>
@@ -509,19 +548,14 @@ var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
 </div>
 {{- else}}
 <div class="top"><div>
-{{- with .Head}}<div><span class="big">{{.Share}}</span> &nbsp;{{if $.Suite}}{{$.Kind}} {{$.Suite}} cases{{else}}of {{$.Kind}} cases{{end}} passing
-{{- if .Previous}} &nbsp;
-{{- if lt .Change 0}}<span class="worse">▼ {{plural (abs .Change) "point"}}</span> <span class="muted">since the previous run</span>
-{{- else if .Change}}<span class="better">▲ {{plural .Change "point"}}</span> <span class="muted">since the previous run</span>
-{{- else}}<span class="muted">no change since the previous run</span>{{end}}{{end}}</div>
-{{- if .Flow}}<div class="line muted">Flow {{.Flow}}, no flow {{.NoFlow}}</div>{{end}}
+{{- with .Head}}<div><span class="big">{{.Share}}</span> &nbsp;{{if $.Suite}}{{$.Kind}} {{$.Suite}} cases{{else}}of {{$.Kind}} cases{{end}} passing{{template "since" .}}</div>{{template "sides" .}}
 {{- else}}<div class="muted">No scored {{$.Kind}} {{with $.Suite}}{{.}} {{end}}results yet</div>{{end}}</div>
 <nav class="tabs" aria-label="Chart"><a href="{{home .Kind}}"{{if not .Suite}} aria-current="true"{{end}}>Total</a>
 {{- range .Suites}}<a href="{{home $.Kind}}?suite={{.}}"{{if eq . $.Suite}} aria-current="true"{{end}}>{{.}}</a>{{end}}</nav></div>
 {{- if .Charts}}
 <div id="chart"{{if .Suite}} class="two"{{end}}>
-{{- range .Charts}}<div>{{with .Title}}<h2>{{.}}</h2>{{end}}{{.SVG}}</div>{{end}}
-<div class="small muted note">Counts the latest result of each case{{if not .Suite}}, per model, with and without flow{{end}}. A partial run updates only the cases it ran.</div></div>
+{{- template "charts" .Charts}}
+<div class="small muted note">Counts the latest result of each case{{if not .Suite}}, per model, with and without flow{{end}}. A partial run updates only the cases it ran.{{with .Judge}} {{.}}{{end}}</div></div>
 <div id="tip"></div>
 {{- end}}
 <div class="g cols"><span>Runs</span>{{range .Sides}}<span>{{.}}</span>{{end}}</div>
@@ -531,7 +565,7 @@ var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
 <details{{if .Open}} open{{end}}><summary class="g"><span class="n">{{.Name}} &nbsp;<span class="small muted">cases/{{$.Kind}}/{{.Name}}/</span></span>
 {{- range $side, $lane := .Lanes}}<div>{{with index $suite.Runs $side}}<a class="open small" href="/runs/{{.}}">Open run</a>{{end}}{{template "lane" $lane}}{{if $lane.Ran}}{{template "spend" $lane}}{{end}}</div>{{end}}</summary><div class="case">
 {{- range .Cases}}
-<div class="g"><span class="name">{{.ID}}{{with .Repo}}<div class="small muted">{{template "source" .}}</div>{{end}}</span>{{range .Results}}{{template "result" .}}{{end}}</div>
+<div class="g"><span class="name">{{if .Path}}<a href="{{.Path}}">{{.ID}}</a>{{else}}{{.ID}}{{end}}{{with .Repo}}<div class="small muted">{{template "source" .}}</div>{{end}}</span>{{range .Results}}{{template "result" .}}{{end}}</div>
 {{- end}}</div></details>
 {{- end}}
 <div class="g"><span class="plain muted">Whole run</span>{{range .Lanes}}{{template "spend" .}}{{end}}</div>
@@ -558,6 +592,7 @@ header{display:flex;justify-content:space-between;align-items:baseline}h1{font-s
 .tabs{display:flex;gap:18px}.tabs a{color:var(--muted);padding:2px 0;border-bottom:2px solid transparent}
 .tabs a:hover{text-decoration:none;color:var(--fg)}.tabs a[aria-current]{color:var(--fg);font-weight:600;border-color:var(--fg)}
 #chart{display:grid;gap:28px;margin-top:14px}#chart.two{grid-template-columns:1fr 1fr}#chart .note{grid-column:1/-1;margin-top:-6px}
+#chart .p{font-size:12px;color:var(--muted);margin:10px 0 0}#chart h2+.p{margin-top:0}
 #chart h2{font-size:13px;margin:0 0 2px}svg{display:block;width:100%;height:auto;overflow:visible}
 svg text{fill:var(--muted);font-size:11px}svg .end{fill:var(--fg);font-weight:600}
 svg .grid{stroke:var(--border)}svg a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}

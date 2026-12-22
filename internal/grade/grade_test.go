@@ -74,3 +74,18 @@ func TestGradeVisual(t *testing.T) {
 		t.Fatalf("false pass: res=%+v err=%v", res, err)
 	}
 }
+
+func TestUnmarshalJSONBlock_KeepsNothingOfAFailedAttempt(t *testing.T) {
+	type report struct {
+		Defects []struct {
+			Line int `json:"line"`
+		} `json:"defects"`
+	}
+	got, err := UnmarshalJSONBlock[report](`{"defects":[{"line":1},{"line":"2-3"}]}`)
+	if err != nil || got.Defects != nil {
+		t.Errorf("got %+v, %v, want the inner object alone, without defects", got, err)
+	}
+	if got, err := UnmarshalJSONBlock[report](`Done {ok}: {"defects":[{"line":4}]} bye`); err != nil || len(got.Defects) != 1 || got.Defects[0].Line != 4 {
+		t.Errorf("a report within prose = %+v, %v", got, err)
+	}
+}

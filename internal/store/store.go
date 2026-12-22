@@ -351,6 +351,12 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	// ReportedModels would otherwise read past every trial's output. The column may be new, so this
+	// comes after migrate.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_trials_reported ON trials(run_id, reported_model)`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("index trials: %w", err)
+	}
 	return &Store{db: db}, nil
 }
 
@@ -642,18 +648,31 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]RunSummary, error)
 	return out, rows.Err()
 }
 
-// History returns the latest limit launches of a case kind, oldest first, each with its runs in
-// start order and their trials.
-func (s *Store) History(ctx context.Context, kind string, limit int) ([]Launch, error) {
-	const latest = `
-		SELECT launch_id, MIN(started_at) AS launched FROM runs WHERE case_kind = ?1
-		GROUP BY launch_id ORDER BY launched DESC, launch_id DESC LIMIT ?2`
+// HistoryFilter selects the launches of a case kind, or of one case of it when Role and CaseID are set.
+type HistoryFilter struct {
+	Kind   string
+	Role   string
+	CaseID string
+	Limit  int
+}
+
+// History returns the latest f.Limit launches, oldest first, each with its runs in start order and
+// their trials. For one case it holds only the runs that tried it, with only its trials.
+func (s *Store) History(ctx context.Context, f HistoryFilter) ([]Launch, error) {
+	const (
+		selected = `r.case_kind = ?1 AND (?3 = '' OR r.role = ?3)
+			AND (?4 = '' OR EXISTS (SELECT 1 FROM trials c WHERE c.run_id = r.id AND c.case_id = ?4))`
+		latest = `
+		SELECT r.launch_id, MIN(r.started_at) AS launched FROM runs r WHERE ` + selected + `
+		GROUP BY r.launch_id ORDER BY launched DESC, r.launch_id DESC LIMIT ?2`
+	)
+	args := []any{f.Kind, f.Limit, f.Role, f.CaseID}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT r.id, r.role, r.flow_role, r.harness, r.model, r.effort, r.prompt_name, r.k, r.started_at, r.finished_at,
 			r.case_kind, r.launch_id, r.requested_cases, r.suite_cases, r.interrupted
 		FROM runs r JOIN (`+latest+`) l ON l.launch_id = r.launch_id
-		WHERE r.case_kind = ?1
-		ORDER BY l.launched, r.launch_id, r.started_at, r.rowid`, kind, limit)
+		WHERE `+selected+`
+		ORDER BY l.launched, r.launch_id, r.started_at, r.rowid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("history runs: %w", err)
 	}
@@ -683,8 +702,8 @@ func (s *Store) History(ctx context.Context, kind string, limit int) ([]Launch, 
 		SELECT t.run_id, t.case_id, t.trial_num, t.passed, t.score, t.cost_usd, t.wall_ms, t.infra_error, t.error, t.summary,
 			t.judge_cost_usd, t.cost_includes_judge, t.judge_cost_unknown,`+_traceColumns+`
 		FROM trials t JOIN runs r ON r.id = t.run_id JOIN (`+latest+`) l ON l.launch_id = r.launch_id
-		WHERE r.case_kind = ?1
-		ORDER BY t.run_id, t.case_id, t.trial_num`, kind, limit)
+		WHERE `+selected+` AND (?4 = '' OR t.case_id = ?4)
+		ORDER BY t.run_id, t.case_id, t.trial_num`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("history trials: %w", err)
 	}
@@ -706,24 +725,32 @@ func (s *Store) History(ctx context.Context, kind string, limit int) ([]Launch, 
 	return out, nil
 }
 
-// Model is a model at an effort level.
-type Model struct {
-	Name   string
-	Effort string
+// ReportedModel is a model as it was passed to a harness and, unless it is "", a model a trial of it
+// reported.
+type ReportedModel struct {
+	Harness  string
+	Model    string
+	Effort   string
+	Reported string
 }
 
-// Models lists every model that has a run, in order of its first one.
-func (s *Store) Models(ctx context.Context) ([]Model, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT model, effort FROM runs GROUP BY model, effort ORDER BY MIN(started_at), MIN(id)`)
+const _reportedModels = `
+	SELECT r.harness, r.model, r.effort, COALESCE(t.reported_model, '') AS reported
+	FROM runs r LEFT JOIN trials t ON t.run_id = r.id
+	GROUP BY r.harness, r.model, r.effort, reported ORDER BY MIN(r.started_at), MIN(r.id), reported`
+
+// ReportedModels lists the distinct models passed and reported over all runs, in order of their first run.
+func (s *Store) ReportedModels(ctx context.Context) ([]ReportedModel, error) {
+	rows, err := s.db.QueryContext(ctx, _reportedModels)
 	if err != nil {
-		return nil, fmt.Errorf("list models: %w", err)
+		return nil, fmt.Errorf("list reported models: %w", err)
 	}
 	defer rows.Close()
-	var out []Model
+	var out []ReportedModel
 	for rows.Next() {
-		var m Model
-		if err := rows.Scan(&m.Name, &m.Effort); err != nil {
-			return nil, fmt.Errorf("list models: %w", err)
+		var m ReportedModel
+		if err := rows.Scan(&m.Harness, &m.Model, &m.Effort, &m.Reported); err != nil {
+			return nil, fmt.Errorf("list reported models: %w", err)
 		}
 		out = append(out, m)
 	}
@@ -752,16 +779,30 @@ func (s *Store) GetRun(ctx context.Context, id string) (RunDetail, error) {
 		return RunDetail{}, fmt.Errorf("get run %s: %w", id, err)
 	}
 
+	trials, err := s.Trials(ctx, id, "")
+	if err != nil {
+		return RunDetail{}, err
+	}
+	return RunDetail{
+		Summary: sum,
+		Totals:  sumTotals(trials),
+		Cases:   aggregateCases(trials),
+		Trials:  trials,
+	}, nil
+}
+
+// Trials returns a run's trials in full with their tool calls: one case's, or all when caseID is "".
+func (s *Store) Trials(ctx context.Context, runID, caseID string) ([]Trial, error) {
 	tRows, err := s.db.QueryContext(ctx, `
 		SELECT
 			run_id, case_id, trial_num, passed, score, cost_usd, wall_ms,
 			input_tokens, output_tokens, infra_error, error, summary,
 			details_json, output, diff_patch, verify_log, judge_cost_usd, cost_includes_judge, judge_cost_unknown,`+_traceColumns+`
 		FROM trials t
-		WHERE run_id = ?
-		ORDER BY case_id ASC, trial_num ASC`, id)
+		WHERE run_id = ? AND (? = '' OR case_id = ?)
+		ORDER BY case_id ASC, trial_num ASC`, runID, caseID, caseID)
 	if err != nil {
-		return RunDetail{}, fmt.Errorf("get trials %s: %w", id, err)
+		return nil, fmt.Errorf("get trials %s: %w", runID, err)
 	}
 	defer tRows.Close()
 
@@ -774,30 +815,25 @@ func (s *Store) GetRun(ctx context.Context, id string) (RunDetail, error) {
 			&t.InputTokens, &t.OutputTokens, &infra, &t.Error, &t.Summary,
 			&t.DetailsJSON, &t.Output, &t.DiffPatch, &t.VerifyLog, &t.JudgeCostUSD, &t.CostIncludesJudge, &t.JudgeCostUnknown,
 		}, traceFields(&t.Trace)...)...); err != nil {
-			return RunDetail{}, err
+			return nil, err
 		}
 		t.Passed = passed != 0
 		t.InfraError = infra != 0
 		trials = append(trials, t)
 	}
 	if err := tRows.Err(); err != nil {
-		return RunDetail{}, err
+		return nil, err
 	}
 
-	if err := s.loadCalls(ctx, id, trials); err != nil {
-		return RunDetail{}, fmt.Errorf("get tool calls %s: %w", id, err)
+	if err := s.loadCalls(ctx, runID, caseID, trials); err != nil {
+		return nil, fmt.Errorf("get tool calls %s: %w", runID, err)
 	}
 
-	return RunDetail{
-		Summary: sum,
-		Totals:  sumTotals(trials),
-		Cases:   aggregateCases(trials),
-		Trials:  trials,
-	}, nil
+	return trials, nil
 }
 
-// loadCalls fills in the tool calls of a run's trials.
-func (s *Store) loadCalls(ctx context.Context, runID string, trials []Trial) error {
+// loadCalls fills in the tool calls of trials, a run's or one case's of it.
+func (s *Store) loadCalls(ctx context.Context, runID, caseID string, trials []Trial) error {
 	type key struct {
 		caseID string
 		num    int
@@ -809,7 +845,7 @@ func (s *Store) loadCalls(ctx context.Context, runID string, trials []Trial) err
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT t.case_id, t.trial_num, c.name, c.input, c.output, c.ms
 		FROM tool_calls c JOIN trials t ON t.id = c.trial_id
-		WHERE t.run_id = ? ORDER BY c.trial_id, c.seq`, runID)
+		WHERE t.run_id = ? AND (? = '' OR t.case_id = ?) ORDER BY c.trial_id, c.seq`, runID, caseID, caseID)
 	if err != nil {
 		return err
 	}

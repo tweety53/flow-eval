@@ -177,7 +177,7 @@ func TestLaunch_RecordsEverySuiteAndMarksTheOnesCutShort(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || len(ids) != 3 {
 		t.Fatalf("Launch = %v, %v", ids, err)
 	}
-	launches, err := st.History(t.Context(), "generic", 10)
+	launches, err := st.History(t.Context(), store.HistoryFilter{Kind: "generic", Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

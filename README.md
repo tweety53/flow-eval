@@ -41,16 +41,27 @@ go build -o flow-eval ./cmd/flow-eval
 | `show <run-id>` | Print structured run summary, the judge and its cost, and per-case results, with the run's turns, tool calls, cached and thinking tokens, time split and exact model. Supports `--json`, which holds every trial's tool calls. |
 | `diff <base> <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Refuses runs of different roles or case kinds. Exits `0` (same/improved), `1` (regressed), or `2` (error, no shared or no scored cases, or `--strict` case mismatch). |
 | `delete <run-id>` | Delete a run and its trials from SQLite. |
-| `serve` | Serve the local web UI (`/` for generic cases, `/prod` for prod cases, `/runs/{id}`, `/diff`, `/api/runs`, `/api/diff`) from SQLite and the cases under `--root`. |
+| `serve` | Serve the local web UI (`/` for generic cases, `/prod` for prod cases, `/cases/{kind}/{suite}/{id}`, `/runs/{id}`, `/diff`, `/api/runs`, `/api/diff`) from SQLite and the cases under `--root`. |
 | `cases` | List and validate all cases under `cases/`. Supports `--cases-kind`, `--role` and `--json`. |
 
 ## Web UI
 
 The Generic and Prod pages show the same thing for their own cases, and are never summed:
 
-- **Health**: the share of cases passing, by each case's latest scored result per model and flow side. A partial run updates only the cases it ran. With `-k` above 1 a case passes when more than half of its scored trials pass. A model drops out when it has not run in the 30 days before the latest counted run, and a deleted case no longer counts.
-- **Chart**: health after each run, in total or per suite and model.
+- **Health**: the share of cases passing, by each case's latest scored result per model and flow side. A partial run updates only the cases it ran. With `-k` above 1 a case passes when more than half of its scored trials pass. Every version of a model counts as that model, however it was passed: `sonnet` and `claude-sonnet-5-6` are one, `sonnet` at another effort is not. A model drops out when it has not run in the 30 days before the latest counted run, and a deleted case no longer counts.
+- **Chart**: health after each run, in total or per suite and model. A suite's tab also charts each model's price and time per case: the average of one trial of each case, by the same latest results as health.
 - **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Inside an expanded run, each suite has an **Open run** link per side to that run's page (`/runs/{id}`: cases, trials, the judge's verdict, what the agent did, output, patch and log), which links back. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
+
+A case's name in an expanded run opens its own page.
+
+### One case
+
+`/cases/{kind}/{suite}/{id}` shows one case over time. Two selectors pick the case and the model with its effort; `?model=sonnet-5.6&effort=low` in the address does the same.
+
+- **Models**: `sonnet · low` holds every sonnet run, whether it was passed as `sonnet` or as an exact id. `sonnet-5.6 · low` holds the runs with a trial that reported 5.6, passed either way, and those passed as 5.6 that reported no model. A run passed as `sonnet` that recorded no exact version counts only for `sonnet`. `agy` never reports one, so its models have no exact choice. A model that has not run the case is marked "not run yet".
+- **About**: under the title, what the case asks for and what is expected: the diff and its labelled defects, the task and its checks, or the two images and the verdict.
+- **Charts**: passing is the share of a model's last 5 scored trials on that side; price and time are each run's own average per trial. With a model picked, each exact version of it has a dashed line. Runs of a custom prompt or another flow role are listed but not charted.
+- **Runs**: each result is compared with the previous one of the same model, however it was passed. Expanding a run shows its time, price, judge price, turns, tool calls, tokens and reported model per side, averaged over its trials, then each trial's outcome, output and tool calls.
 
 **Compare runs** (`/diff`) compares any two runs of the same case kind and role, picked from two lists. It opens on the two newest; opened from a run's page, it has that run as the candidate and waits for you to pick the base.
 
@@ -60,7 +71,7 @@ A page shows the latest 200 launches. Runs recorded before launches existed are 
 
 Only review cases use a judge. Its verdict, model, effort and price are kept with the run:
 
-- **Prices**: a cost is the model's own. The judge's is shown beside it, on the history rows, the run page, `list` and `show`.
+- **Prices**: a cost is the model's own, on the charts too. The judge's is shown beside it, on the history rows, in an expanded run of a case, on the run page, and in `list` and `show`.
 - **Failed judge calls**: a judge call that fails without reporting its price is "not recorded", never $0; a total with one shows the known part.
 - **Verdict**: on the run page, each graded review trial lists the defects the review found and missed, its false positives, and the judge's summary. Defects are described from the case's current `labels.json`; one no longer there shows only its id.
 - **Older runs**: runs recorded before the two prices were kept apart hold only their sum, marked "incl. judge", with the judge's price and model "not recorded". Comparing one with any run compares both with the judge's price included, and says "incl. judge". Every other price change is the model's alone.

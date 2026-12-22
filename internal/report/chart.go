@@ -10,7 +10,22 @@ import (
 	"strings"
 )
 
-// chartPoint is one launch on a line: its index in the history, the health after it, and a tooltip.
+// The panels drawn for each side, from top to bottom.
+const (
+	passing = iota
+	pricing
+	timing
+	metrics
+)
+
+// _panels is how each metric is drawn beside the other side's.
+var _panels = [metrics]panel{
+	passing: {name: "Passing", h: 176, names: true, format: wholePercent},
+	pricing: {name: "Price", h: 92, format: price},
+	timing:  {name: "Time", h: 108, dates: true, format: seconds},
+}
+
+// chartPoint is one launch on a line: its index among the launches drawn, the value after it, and a tooltip.
 type chartPoint struct {
 	launch int
 	value  float64
@@ -21,20 +36,75 @@ type chartPoint struct {
 type chartLine struct {
 	name   string
 	color  string
-	mark   int // 0 circle, 1 square, 2 triangle
+	mark   int  // 0 circle, 1 square, 2 triangle
+	exact  bool // one exact version of a model: dashed, with hollow marks
 	points []chartPoint
 }
 
-// chartSize is a chart's box in SVG units.
-type chartSize struct {
-	w, h       float64
-	padRight   float64
-	dateGap    float64 // least distance between two date labels
-	axisBottom float64 // lowest percentage shown
+// panel is one chart: its box in SVG units, its axis, and what it writes beside its lines.
+type panel struct {
+	name     string
+	w, h     float64
+	padRight float64
+	dateGap  float64 // least distance between two date labels
+	dates    bool    // date labels below
+	names    bool    // line names in the end labels
+	axis     axis
+	format   func(float64) string
 }
 
-// axisBottom picks the lowest percentage to show for the lowest value drawn.
-func axisBottom(lines []chartLine) float64 {
+type axis struct{ low, high, step float64 }
+
+// sideLines holds the lines of every metric on every side.
+type sideLines [sides][metrics][]chartLine
+
+// chartView is one column of panels.
+type chartView struct {
+	Title  string
+	Panels []panelView
+}
+
+type panelView struct {
+	Name string
+	SVG  template.HTML
+}
+
+// styled gives l the colour and mark of the model at place i in order of first run.
+func (l chartLine) styled(i int) chartLine {
+	l.color = fmt.Sprintf("var(--m%d)", i%3)
+	l.mark = (i + i/3) % 3 // a fourth model reuses a colour, not its mark
+	return l
+}
+
+// drawSides draws a column of panels per side. Both sides share each metric's axis. Prices and times
+// are per unit, a case or a trial.
+func drawSides(launches []*launch, lines sideLines, unit string, padRight float64) []chartView {
+	var out []chartView
+	for side := range sides {
+		view := chartView{Title: _sideNames[side]}
+		for m, p := range _panels {
+			both := slices.Concat(lines[noFlow][m], lines[withFlow][m])
+			switch m {
+			case passing:
+				p.axis = percentAxis(both)
+			case pricing:
+				p.axis = amountAxis(both, 0.01)
+			case timing:
+				p.axis = amountAxis(both, 1)
+			}
+			if m != passing {
+				p.name += " per " + unit
+			}
+			p.w, p.padRight, p.dateGap = 416, padRight, 48
+			view.Panels = append(view.Panels, panelView{Name: p.name, SVG: drawChart(launches, lines[side][m], p)})
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
+// percentAxis starts below the lowest value drawn.
+func percentAxis(lines []chartLine) axis {
 	low := 100.0
 	for _, l := range lines {
 		for _, p := range l.points {
@@ -42,59 +112,86 @@ func axisBottom(lines []chartLine) float64 {
 		}
 	}
 	if low >= 80 {
-		return 80
+		return axis{low: 80, high: 100, step: 10}
 	}
-	return math.Floor(low/25) * 25
+	return axis{low: math.Floor(low/25) * 25, high: 100, step: 25}
+}
+
+// amountAxis starts at zero and has at most three steps of 1, 2, or 5 times a power of ten, none
+// smaller than least.
+func amountAxis(lines []chartLine, least float64) axis {
+	top := 0.0
+	for _, l := range lines {
+		for _, p := range l.points {
+			top = max(top, p.value)
+		}
+	}
+	for unit := least; ; unit *= 10 {
+		for _, k := range []float64{1, 2, 5} {
+			if step := k * unit; top <= step*3 {
+				return axis{high: max(1, math.Ceil(top/step-1e-9)) * step, step: step}
+			}
+		}
+	}
 }
 
 // drawChart renders lines over the launches as SVG.
-func drawChart(launches []*launch, lines []chartLine, size chartSize) template.HTML {
-	const left, top, bottom = 36.0, 10.0, 24.0
+func drawChart(launches []*launch, lines []chartLine, p panel) template.HTML {
+	const left, top = 36.0, 10.0
+	bottom := 8.0
+	if p.dates {
+		bottom = 24
+	}
 	span := max(1, float64(len(launches)-1))
-	x := func(i int) float64 { return left + 8 + float64(i)*(size.w-left-size.padRight-8)/span }
+	x := func(i int) float64 { return left + 8 + float64(i)*(p.w-left-p.padRight-8)/span }
 	y := func(v float64) float64 {
-		return top + (100-v)*(size.h-top-bottom)/(100-size.axisBottom)
+		return top + (p.axis.high-v)*(p.h-top-bottom)/(p.axis.high-p.axis.low)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg viewBox="0 0 %g %g" role="group" aria-label="Health after each run">`, size.w, size.h)
-	step := 25.0
-	if size.axisBottom == 80 {
-		step = 10
+	fmt.Fprintf(&b, `<svg viewBox="0 0 %g %g" role="group" aria-label="%s after each run">`, p.w, p.h, p.name)
+	for i := range int(math.Round((p.axis.high-p.axis.low)/p.axis.step)) + 1 {
+		v := p.axis.low + float64(i)*p.axis.step
+		fmt.Fprintf(&b, `<line class="grid" x1="%g" x2="%g" y1="%.1f" y2="%.1f"/><text x="%g" y="%.1f" text-anchor="end">%s</text>`,
+			left, p.w-p.padRight+8, y(v), y(v), left-6, y(v)+4, html.EscapeString(p.format(v)))
 	}
-	for v := size.axisBottom; v <= 100; v += step {
-		fmt.Fprintf(&b, `<line class="grid" x1="%g" x2="%g" y1="%.1f" y2="%.1f"/><text x="%g" y="%.1f" text-anchor="end">%g%%</text>`,
-			left, size.w-size.padRight+8, y(v), y(v), left-6, y(v)+4, v)
-	}
-	last, lastX := "", -size.dateGap
-	for i, l := range launches {
-		day := l.when.Format("2 Jan")
-		if day != last && x(i)-lastX > size.dateGap {
-			fmt.Fprintf(&b, `<text x="%.1f" y="%g" text-anchor="middle">%s</text>`, x(i), size.h-4, day)
-			lastX = x(i)
+	if p.dates {
+		last, lastX := "", -p.dateGap
+		for i, l := range launches {
+			day := l.when.Format("2 Jan")
+			if day != last && x(i)-lastX > p.dateGap {
+				fmt.Fprintf(&b, `<text x="%.1f" y="%g" text-anchor="middle">%s</text>`, x(i), p.h-4, day)
+				lastX = x(i)
+			}
+			last = day
 		}
-		last = day
 	}
 	for _, l := range lines {
 		var path []string
-		for _, p := range l.points {
-			path = append(path, fmt.Sprintf("%.1f %.1f", x(p.launch), y(p.value)))
+		for _, pt := range l.points {
+			path = append(path, fmt.Sprintf("%.1f %.1f", x(pt.launch), y(pt.value)))
 		}
-		fmt.Fprintf(&b, `<path d="M%s" fill="none" stroke="%s" stroke-width="2" stroke-linejoin="round"/>`, strings.Join(path, "L"), l.color)
+		stroke := `stroke-width="2"`
+		if l.exact {
+			stroke = `stroke-width="1.5" stroke-dasharray="4 4"`
+		}
+		fmt.Fprintf(&b, `<path d="M%s" fill="none" stroke="%s" %s stroke-linejoin="round"/>`, strings.Join(path, "L"), l.color, stroke)
 	}
 	for _, l := range lines {
-		for _, p := range l.points {
-			tip := strings.ReplaceAll(html.EscapeString(p.tip), "\n", "&#10;")
+		for _, pt := range l.points {
+			tip := strings.ReplaceAll(html.EscapeString(pt.tip), "\n", "&#10;")
 			fmt.Fprintf(&b, `<a href="#%s" data-run="%[1]s" data-tip="%[2]s" aria-label="%[2]s"><circle cx="%.1[3]f" cy="%.1[4]f" r="13" fill="transparent"/>%[5]s</a>`,
-				html.EscapeString(launches[p.launch].id), tip, x(p.launch), y(p.value), drawMark(l, x(p.launch), y(p.value)))
+				html.EscapeString(launches[pt.launch].id), tip, x(pt.launch), y(pt.value), drawMark(l, x(pt.launch), y(pt.value)))
 		}
 	}
-	drawEndLabels(&b, lines, size.w-size.padRight+16, y)
+	drawEndLabels(&b, lines, p, p.h-bottom, y)
 	b.WriteString(`</svg>`)
 	return template.HTML(b.String())
 }
 
-// drawEndLabels names each line at its last value, pushed down where two would overlap.
-func drawEndLabels(b *strings.Builder, lines []chartLine, x float64, y func(float64) float64) {
+// drawEndLabels writes each line's last value beside it, moved apart where two would overlap and kept
+// above lowest where there is room.
+func drawEndLabels(b *strings.Builder, lines []chartLine, p panel, lowest float64, y func(float64) float64) {
+	const gap = 15
 	type label struct {
 		line chartLine
 		last float64
@@ -104,27 +201,37 @@ func drawEndLabels(b *strings.Builder, lines []chartLine, x float64, y func(floa
 	for _, l := range lines {
 		if l.name != "" {
 			last := l.points[len(l.points)-1].value
-			labels = append(labels, label{l, last, y(last)})
+			labels = append(labels, label{line: l, last: last, y: y(last)})
 		}
 	}
 	slices.SortStableFunc(labels, func(a, b label) int { return cmp.Compare(a.y, b.y) })
-	for i := range labels {
-		l := &labels[i]
-		if i > 0 {
-			l.y = max(l.y, labels[i-1].y+15)
+	for i := 1; i < len(labels); i++ {
+		labels[i].y = max(labels[i].y, labels[i-1].y+gap)
+	}
+	for i := len(labels) - 1; i >= 0; i-- {
+		labels[i].y = min(labels[i].y, lowest-float64(len(labels)-1-i)*gap)
+	}
+	x := p.w - p.padRight + 16
+	for _, l := range labels {
+		fmt.Fprintf(b, `%s<text class="end" x="%g" y="%.1f">%s</text>`,
+			drawMark(l.line, x, l.y), x+10, l.y+4, html.EscapeString(p.format(l.last)))
+		if p.names {
+			fmt.Fprintf(b, `<text x="%g" y="%.1f">%s</text>`, x+46, l.y+4, html.EscapeString(truncate(l.line.name, 15)))
 		}
-		fmt.Fprintf(b, `%s<text class="end" x="%g" y="%.1f">%s</text><text x="%g" y="%.1f">%s</text>`,
-			drawMark(l.line, x, l.y), x+10, l.y+4, wholePercent(l.last), x+46, l.y+4, html.EscapeString(truncate(l.line.name, 15)))
 	}
 }
 
 func drawMark(l chartLine, x, y float64) string {
+	paint := fmt.Sprintf(`fill="%s"`, l.color)
+	if l.exact {
+		paint = fmt.Sprintf(`fill="var(--bg)" stroke="%s" stroke-width="1.5"`, l.color)
+	}
 	switch l.mark {
 	case 1:
-		return fmt.Sprintf(`<rect x="%.1f" y="%.1f" width="8" height="8" fill="%s"/>`, x-4, y-4, l.color)
+		return fmt.Sprintf(`<rect x="%.1f" y="%.1f" width="8" height="8" %s/>`, x-4, y-4, paint)
 	case 2:
-		return fmt.Sprintf(`<path d="M%.1f %.1fl5.2 9.5h-10.4z" fill="%s"/>`, x, y-5.5, l.color)
+		return fmt.Sprintf(`<path d="M%.1f %.1fl5.2 9.5h-10.4z" %s/>`, x, y-5.5, paint)
 	default:
-		return fmt.Sprintf(`<circle cx="%.1f" cy="%.1f" r="4" fill="%s"/>`, x, y, l.color)
+		return fmt.Sprintf(`<circle cx="%.1f" cy="%.1f" r="4" %s/>`, x, y, paint)
 	}
 }

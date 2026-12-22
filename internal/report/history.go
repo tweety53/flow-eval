@@ -31,6 +31,14 @@ const (
 
 var _sideNames = [sides]string{"No flow", "Flow"}
 
+// sideOf returns the column of a run.
+func sideOf(r store.Run) int {
+	if r.FlowRole != "" {
+		return withFlow
+	}
+	return noFlow
+}
+
 type caseKey struct{ suite, id string }
 
 // cellStatus says how a case's result compares with the previous scored result of the same case,
@@ -77,13 +85,16 @@ func (c *cell) costPerTrial() (float64, store.Cost) {
 type launch struct {
 	id     string
 	when   time.Time
-	model  string // model and effort, as shown
+	passed modelOption
+	model  string // model and effort, as passed
 	series string // results are compared and counted within one series
 	health bool   // false for a run of a custom prompt or a flow role other than its suite's default
 	note   string
-	cells  [sides]map[caseKey]*cell
-	runs   [sides]map[string]string // suite -> run id
-	ids    map[string][]string      // suite -> case ids run or requested, sorted
+	// variant is what sets the launch apart from a stock one: its custom prompts and flow roles.
+	variant []string
+	cells   [sides]map[caseKey]*cell
+	runs    [sides]map[string]string // suite -> run id
+	ids     map[string][]string      // suite -> case ids run or requested, sorted
 }
 
 // newHistory turns stored launches, oldest first, into rows. all holds the kind's current cases.
@@ -96,43 +107,45 @@ func newHistory(stored []store.Launch, all []cases.Case) []*launch {
 	var out []*launch
 	for _, s := range stored {
 		l := newLaunch(s, suiteHasCases)
-		for side := range sides {
-			for key, c := range l.cells[side] {
-				k := resultKey{l.series, side, key}
-				c.compare(latest[k])
-				if c.scored {
-					latest[k] = c
-				}
-			}
-		}
+		l.compare(latest)
 		out = append(out, l)
 	}
 	return out
 }
 
+// compare sets the status of l's results against latest, the last scored ones before it, and adds
+// its own to them.
+func (l *launch) compare(latest map[resultKey]*cell) {
+	for side := range sides {
+		for key, c := range l.cells[side] {
+			k := resultKey{l.series, side, key}
+			c.compare(latest[k])
+			if c.scored {
+				latest[k] = c
+			}
+		}
+	}
+}
+
 func newLaunch(s store.Launch, suiteHasCases map[string]bool) *launch {
 	first := s.Runs[0]
+	passed := passedModel(first.Harness, first.Model, first.Effort)
 	l := &launch{
-		id: s.ID, when: first.StartedAt, model: modelLabel(first.Model, first.Effort), health: true,
+		id: s.ID, when: first.StartedAt, passed: passed, model: passed.row(), series: passed.series(), health: true,
 		ids: map[string][]string{},
 	}
-	l.series = l.model
 	for side := range sides {
 		l.cells[side], l.runs[side] = map[caseKey]*cell{}, map[string]string{}
 	}
 	ids := map[string]map[string]bool{}
-	var variant []string // what sets the launch apart from a stock one
 	var partial, interrupted, unfinished bool
 	for _, r := range s.Runs {
-		side := noFlow
-		if r.FlowRole != "" {
-			side = withFlow
-			if r.FlowRole != prompts.DefaultFlowRole(r.Role) {
-				variant = append(variant, r.FlowRole)
-			}
+		side := sideOf(r.Run)
+		if side == withFlow && r.FlowRole != prompts.DefaultFlowRole(r.Role) {
+			l.variant = append(l.variant, r.FlowRole)
 		}
 		if prompts.IsCustom(r.Role, r.PromptName) {
-			variant = append(variant, "prompt "+r.PromptName)
+			l.variant = append(l.variant, "prompt "+r.PromptName)
 		}
 		l.runs[side][r.Role] = r.ID
 		if ids[r.Role] == nil {
@@ -171,10 +184,10 @@ func newLaunch(s store.Launch, suiteHasCases map[string]bool) *launch {
 	case missing:
 		notes = append(notes, strings.Join(ran, " and ")+" only")
 	}
-	if len(variant) > 0 {
+	if len(l.variant) > 0 {
 		l.health = false
-		l.series = strings.Join(append([]string{l.model}, variant...), ", ")
-		notes = append(notes, variant...)
+		l.series = strings.Join(append([]string{l.series}, l.variant...), ", ")
+		notes = append(notes, l.variant...)
 	}
 	switch {
 	case interrupted:
@@ -264,12 +277,12 @@ type resultKey struct {
 // after its last launch.
 type health struct {
 	current map[caseKey]bool
-	latest  map[resultKey]bool
+	latest  map[resultKey]*cell
 	lastRun map[string]time.Time
 }
 
 func newHealth(all []cases.Case) *health {
-	h := &health{current: map[caseKey]bool{}, latest: map[resultKey]bool{}, lastRun: map[string]time.Time{}}
+	h := &health{current: map[caseKey]bool{}, latest: map[resultKey]*cell{}, lastRun: map[string]time.Time{}}
 	for _, c := range all {
 		h.current[caseKey{c.Role, c.ID}] = true
 	}
@@ -284,23 +297,23 @@ func (h *health) add(l *launch) {
 	for side := range sides {
 		for key, c := range l.cells[side] {
 			if c.scored && h.current[key] {
-				h.latest[resultKey{l.series, side, key}] = c.pass
+				h.latest[resultKey{l.series, side, key}] = c
 			}
 		}
 	}
 	maps.DeleteFunc(h.lastRun, func(_ string, last time.Time) bool { return l.when.Sub(last) > _modelExpiry })
-	maps.DeleteFunc(h.latest, func(k resultKey, _ bool) bool { return h.lastRun[k.series].IsZero() })
+	maps.DeleteFunc(h.latest, func(k resultKey, _ *cell) bool { return h.lastRun[k.series].IsZero() })
 }
 
 // share is the percentage of the wanted results that pass; ok is false when there is none.
 func (h *health) share(want func(resultKey) bool) (percent float64, ok bool) {
 	n, passed := 0, 0
-	for k, pass := range h.latest {
+	for k, c := range h.latest {
 		if !want(k) {
 			continue
 		}
 		n++
-		if pass {
+		if c.pass {
 			passed++
 		}
 	}
@@ -308,6 +321,26 @@ func (h *health) share(want func(resultKey) bool) (percent float64, ok bool) {
 		return 0, false
 	}
 	return 100 * float64(passed) / float64(n), true
+}
+
+// spend averages what one trial of each wanted result took. withJudge is set when a price holds the
+// judge's too.
+func (h *health) spend(want func(resultKey) bool) (usd, sec float64, withJudge bool) {
+	n := 0
+	for k, c := range h.latest {
+		if !want(k) {
+			continue
+		}
+		n++
+		cost, judge := c.costPerTrial()
+		usd += cost
+		sec += c.sec
+		withJudge = withJudge || judge.CostIncludesJudge
+	}
+	if n == 0 {
+		return 0, 0, false
+	}
+	return usd / float64(n), sec / float64(n), withJudge
 }
 
 // modelLabel joins model and effort, unless the model name already ends in the effort.

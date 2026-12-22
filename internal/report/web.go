@@ -16,13 +16,19 @@ import (
 	"github.com/tweety53/flow-eval/internal/trace"
 )
 
-// NewHandler returns an HTTP handler serving the Generic and Prod history pages, run detail pages,
-// the side-by-side diff view, and JSON API endpoints. casesRoot is read on every history request,
+// NewHandler returns an HTTP handler serving the Generic and Prod history pages, case and run detail
+// pages, the side-by-side diff view, and JSON API endpoints. casesRoot is read on every history request,
 // so a case added while serving shows up at once.
 func NewHandler(st *store.Store, casesRoot string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", historyHandler(st, casesRoot, cases.KindGeneric))
 	mux.HandleFunc("GET /prod", historyHandler(st, casesRoot, cases.KindProd))
+
+	mux.HandleFunc("GET /cases/{kind}/{suite}/{id}", caseHandler(st, casesRoot))
+	mux.HandleFunc("GET /cases/{kind}/{suite}/{id}/runs/{launch}", caseRunHandler(st, casesRoot))
+	for _, name := range []string{"mockup.png", "capture.png"} {
+		mux.HandleFunc("GET /cases/{kind}/{suite}/{id}/"+name, caseImageHandler(casesRoot, name))
+	}
 
 	mux.HandleFunc("GET /runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")

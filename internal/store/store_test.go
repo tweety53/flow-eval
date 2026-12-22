@@ -201,7 +201,7 @@ func TestHistory_GroupsRunsIntoLaunchesOfOneKind(t *testing.T) {
 	if err := st.FinishRun(t.Context(), "2", time.Now(), true); err != nil {
 		t.Fatal(err)
 	}
-	got, err := st.History(t.Context(), "generic", 10)
+	got, err := st.History(t.Context(), HistoryFilter{Kind: "generic", Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestHistory_GroupsRunsIntoLaunchesOfOneKind(t *testing.T) {
 	if !r.Interrupted || r.PromptName != "p.md" || r.SuiteCases != 5 || !slices.Equal(r.RequestedCases, []string{"c2", "c3"}) || len(r.Trials) != 1 {
 		t.Errorf("run 2 = %+v", r)
 	}
-	if latest, err := st.History(t.Context(), "generic", 1); err != nil || len(latest) != 1 || latest[0].ID != "L2" {
+	if latest, err := st.History(t.Context(), HistoryFilter{Kind: "generic", Limit: 1}); err != nil || len(latest) != 1 || latest[0].ID != "L2" {
 		t.Errorf("limit 1 = %+v, %v, want the latest launch", latest, err)
 	}
 }
@@ -314,7 +314,7 @@ func TestListRuns_Filters(t *testing.T) {
 	}
 }
 
-func TestModels_ListsEachOnceInOrderOfItsFirstRun(t *testing.T) {
+func TestReportedModels_ListsEachOnceInOrderOfItsFirstRun(t *testing.T) {
 	st := openTemp(t)
 	for i, model := range []string{"zeta", "alpha", "zeta", "mid"} {
 		r := Run{ID: strconv.Itoa(9 - i), Role: "impl", Harness: "agy", Model: model, Effort: "low", K: 1,
@@ -323,11 +323,11 @@ func TestModels_ListsEachOnceInOrderOfItsFirstRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := st.Models(t.Context())
+	got, err := st.ReportedModels(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []Model{{"zeta", "low"}, {"alpha", "low"}, {"mid", "low"}}; !slices.Equal(got, want) {
+	if want := []ReportedModel{{"agy", "zeta", "low", ""}, {"agy", "alpha", "low", ""}, {"agy", "mid", "low", ""}}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
@@ -370,7 +370,7 @@ func TestOpen_MigratesOldRunsToGenericLaunches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		launches, err := st.History(t.Context(), "generic", 10)
+		launches, err := st.History(t.Context(), HistoryFilter{Kind: "generic", Limit: 10})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -601,7 +601,7 @@ func TestRecordTrial_KeepsTheTrace(t *testing.T) {
 		if !reflect.DeepEqual(d.Totals, want.Totals) || !reflect.DeepEqual(d.Cases[0].Totals, want.Totals) {
 			t.Errorf("run totals = %+v, case totals = %+v, want %+v", d.Totals, d.Cases[0].Totals, want.Totals)
 		}
-		h, err := st.History(t.Context(), "generic", 1)
+		h, err := st.History(t.Context(), HistoryFilter{Kind: "generic", Limit: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -627,6 +627,7 @@ func TestOpen_LeavesTheTracesOfAVersion2DatabaseUnrecorded(t *testing.T) {
 	seedRuns(t, st, []Run{{ID: "r", Role: "impl"}}, "c")
 	if _, err := st.db.Exec(`
 		DROP TABLE tool_calls;
+		DROP INDEX idx_trials_reported;
 		ALTER TABLE trials DROP COLUMN turns; ALTER TABLE trials DROP COLUMN cached_tokens; ALTER TABLE trials DROP COLUMN thinking_tokens;
 		ALTER TABLE trials DROP COLUMN model_ms; ALTER TABLE trials DROP COLUMN tool_ms; ALTER TABLE trials DROP COLUMN reported_model;
 		PRAGMA user_version = 2;`); err != nil {
@@ -673,5 +674,68 @@ func TestGetRun_SumsTracesOverTrialsAndCases(t *testing.T) {
 		if !reflect.DeepEqual(tc.got, tc.want) {
 			t.Errorf("%s totals = %+v, want %+v", tc.name, tc.got, tc.want)
 		}
+	}
+}
+
+func TestHistory_NarrowsToOneCase(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for i, r := range []struct {
+		id, role string
+		cases    []string
+	}{{"1", "impl", []string{"a", "b"}}, {"2", "impl", []string{"b"}}, {"3", "impl", []string{"a"}}, {"4", "visual", []string{"a"}}} {
+		run := Run{ID: r.id, Role: r.role, Harness: "claude", Model: "sonnet", Effort: "low", K: 1, StartedAt: at.AddDate(0, 0, i)}
+		if err := st.CreateRun(t.Context(), run); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range r.cases {
+			trial := Trial{RunID: r.id, CaseID: c, TrialNum: 1}
+			trial.ReportedModel = "claude-sonnet-5-6"
+			if err := st.RecordTrial(t.Context(), trial); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, err := st.History(t.Context(), HistoryFilter{Kind: "generic", Role: "impl", CaseID: "a", Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "1" || got[1].ID != "3" || len(got[0].Runs[0].Trials) != 1 || got[0].Runs[0].Trials[0].CaseID != "a" {
+		t.Errorf("history of a = %+v, want launches 1 and 3 with its trials alone", got)
+	}
+	models, err := st.ReportedModels(t.Context())
+	want := ReportedModel{Harness: "claude", Model: "sonnet", Effort: "low", Reported: "claude-sonnet-5-6"}
+	if err != nil || len(models) != 1 || models[0] != want {
+		t.Errorf("reported models = %+v, %v, want %+v", models, err, want)
+	}
+	for caseID, want := range map[string]int{"": 2, "b": 1, "nope": 0} {
+		if trials, err := st.Trials(t.Context(), "1", caseID); err != nil || len(trials) != want {
+			t.Errorf("run 1 has %d trials of %q, %v, want %d", len(trials), caseID, err, want)
+		}
+	}
+}
+
+func TestReportedModels_ReadsNoTrialRows(t *testing.T) {
+	st := openTemp(t)
+	rows, err := st.db.Query("EXPLAIN QUERY PLAN" + _reportedModels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var step string
+		if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(step + "\n")
+	}
+	if !strings.Contains(plan.String(), "t USING COVERING INDEX idx_trials_reported") {
+		t.Errorf("plan:\n%s", plan.String())
 	}
 }

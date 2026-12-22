@@ -2,6 +2,8 @@ package report
 
 import (
 	"fmt"
+	"html"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -335,13 +337,107 @@ func both(a, b store.Launch) store.Launch {
 // pageOf builds the generic page of launches over the visual cases a and b.
 func pageOf(suite string, launches ...store.Launch) historyPage {
 	all := visualCases("a", "b")
-	var models []store.Model
+	return newHistoryPage("generic", suite, all, newHistory(launches, all), optionsOf(launches))
+}
+
+// optionsOf lists the models of launches, which are in order of their start.
+func optionsOf(launches []store.Launch) []modelOption {
+	var reported []store.ReportedModel
 	for _, l := range launches {
-		if m := (store.Model{Name: l.Runs[0].Model, Effort: "low"}); !slices.Contains(models, m) {
-			models = append(models, m)
+		for _, r := range l.Runs {
+			for _, t := range r.Trials {
+				reported = append(reported, store.ReportedModel{Harness: r.Harness, Model: r.Model, Effort: r.Effort, Reported: t.ReportedModel})
+			}
 		}
 	}
-	return newHistoryPage("generic", suite, all, newHistory(launches, all), models)
+	return modelOptions(reported)
+}
+
+// ends returns the end labels of a panel, each as its value and, where shown, its line's name.
+func ends(p panelView) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`class="end"[^>]*>([^<]*)</text>(?:<text[^>]*>([^<]*)<)?`).FindAllStringSubmatch(string(p.SVG), -1) {
+		out = append(out, strings.TrimSpace(html.UnescapeString(m[1]+" "+m[2])))
+	}
+	return out
+}
+
+func spending(t store.Trial, usd float64, seconds int64) store.Trial {
+	t.CostUSD, t.WallMS = usd, seconds*1000
+	return t
+}
+
+func TestHistory_GroupsEveryVersionOfAModel(t *testing.T) {
+	high := visualRun("4", "sonnet", 3, "", trial("a", 0))
+	high.Runs[0].Effort = "high"
+	launches := []store.Launch{
+		visualRun("1", "sonnet", 0, "", trial("a", 100)),
+		visualRun("2", "claude-sonnet-5-5", 1, "", trial("a", 0)),
+		visualRun("3", "claude-sonnet-5-6", 2, "", trial("a", 100)),
+		high,
+	}
+	page := pageOf("visual", launches...)
+	var got []string
+	for _, r := range slices.Backward(page.Rows) {
+		got = append(got, r.Model+": "+r.Suites[0].Cases[0].Results[noFlow].Status)
+	}
+	if want := []string{"sonnet low: first", "sonnet-5.5 low: worse", "sonnet-5.6 low: better", "sonnet high: firstfail"}; !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+	passes := page.Charts[noFlow].Panels[passing]
+	if got, want := ends(passes), []string{"100% sonnet low", "0% sonnet high"}; !slices.Equal(got, want) {
+		t.Errorf("lines end in %q, want %q", got, want)
+	}
+	if got := marks(page.Charts[noFlow], "m0"); got != "1 2 3" {
+		t.Errorf("the sonnet line covers %q, want every version's run", got)
+	}
+	if page.Head.Share != "50%" {
+		t.Errorf("health = %s, want one result per effort", page.Head.Share)
+	}
+}
+
+func TestSuiteChart_KeepsEachModelsAndSidesSpendingApart(t *testing.T) {
+	page := pageOf("visual",
+		both(visualRun("1", "m", 0, "", spending(trial("a", 100), 1, 10)), visualRun("1f", "m", 0, "visual-verify", spending(trial("a", 100), 2, 20))),
+		both(visualRun("2", "n", 1, "", spending(trial("a", 100), 3, 30)), visualRun("2f", "n", 1, "visual-verify", spending(trial("a", 100), 4, 40))),
+	)
+	for side, want := range [sides][metrics][]string{
+		{passing: {"100% m low", "100% n low"}, pricing: {"$3.00", "$1.00"}, timing: {"30 s", "10 s"}},
+		{passing: {"100% m low", "100% n low"}, pricing: {"$4.00", "$2.00"}, timing: {"40 s", "20 s"}},
+	} {
+		for m, p := range page.Charts[side].Panels {
+			if got := ends(p); !slices.Equal(got, want[m]) {
+				t.Errorf("%s, %s ends in %q, want %q", _sideNames[side], p.Name, got, want[m])
+			}
+			if dated := strings.Contains(string(p.SVG), ">1 Dec<"); dated != (m == timing) {
+				t.Errorf("%s has dates = %t", p.Name, dated)
+			}
+		}
+	}
+	grid := regexp.MustCompile(`<line class="grid"[^>]*/><text[^>]*>[^<]*<`)
+	for m := range metrics {
+		basic, flow := grid.FindAllString(string(page.Charts[noFlow].Panels[m].SVG), -1), grid.FindAllString(string(page.Charts[withFlow].Panels[m].SVG), -1)
+		if len(basic) < 2 || !slices.Equal(basic, flow) {
+			t.Errorf("the sides' axes differ:\n%q\n%q", basic, flow)
+		}
+	}
+	cheap := pageOf("visual", visualRun("1", "m", 0, "", spending(trial("a", 100), 0.02, 0)))
+	if svg := string(cheap.Charts[noFlow].Panels[pricing].SVG); !strings.Contains(svg, ">$0.01<") {
+		t.Errorf("the price axis has no cent steps: %s", svg)
+	}
+	if svg := string(cheap.Charts[noFlow].Panels[timing].SVG); !strings.Contains(svg, ">1 s<") {
+		t.Errorf("the time axis has steps below a second: %s", svg)
+	}
+}
+
+func TestJudgeNote(t *testing.T) {
+	for withJudge, want := range map[bool]string{
+		false: "Price leaves out the judge.", true: "Price leaves out the judge, except where only the sum was recorded.",
+	} {
+		if got := judgeNote(withJudge); got != want {
+			t.Errorf("judgeNote(%t) = %q, want %q", withJudge, got, want)
+		}
+	}
 }
 
 func TestHeadline(t *testing.T) {
@@ -362,7 +458,7 @@ func TestHeadline(t *testing.T) {
 // marks returns the launches a chart has a point for on lines of colour.
 func marks(chart chartView, colour string) string {
 	var out []string
-	for _, m := range regexp.MustCompile(`data-run="([^"]*)"[^>]*><circle[^>]*/><[^>]*fill="var\(--(\w+)\)"`).FindAllStringSubmatch(string(chart.SVG), -1) {
+	for _, m := range regexp.MustCompile(`data-run="([^"]*)"[^>]*><circle[^>]*/><[^>]*fill="var\(--(\w+)\)"`).FindAllStringSubmatch(string(chart.Panels[0].SVG), -1) {
 		if m[2] == colour {
 			out = append(out, m[1])
 		}
@@ -389,7 +485,7 @@ func TestSuiteChart_DrawsEachSidesStockModels(t *testing.T) {
 		if got := marks(page.Charts[side], "m0"); got != "" {
 			t.Errorf("%s still draws the dropped model at %q", _sideNames[side], got)
 		}
-		if n := strings.Count(string(page.Charts[side].SVG), `stroke-width="2"`); n != 1 {
+		if n := strings.Count(string(page.Charts[side].Panels[passing].SVG), `stroke-width="2"`); n != 1 {
 			t.Errorf("%s draws %d lines, want 1", _sideNames[side], n)
 		}
 	}
@@ -410,21 +506,91 @@ func TestTotalChart_SkipsCustomPrompts(t *testing.T) {
 	}
 }
 
-func TestAxisBottom(t *testing.T) {
+func TestPercentAxis(t *testing.T) {
 	for low, want := range map[float64]float64{100: 80, 80: 80, 79: 75, 50: 50, 49: 25, 0: 0} {
-		if got := axisBottom([]chartLine{{points: []chartPoint{{value: 100}, {value: low}}}}); got != want {
-			t.Errorf("axis for %v starts at %v, want %v", low, got, want)
+		if got := percentAxis([]chartLine{{points: []chartPoint{{value: 100}, {value: low}}}}); got.low != want || got.high != 100 {
+			t.Errorf("axis for %v = %+v, want it to start at %v", low, got, want)
+		}
+	}
+}
+
+func TestAmountAxis(t *testing.T) {
+	for _, tc := range []struct{ top, least, high, step float64 }{
+		{0, 0.01, 0.01, 0.01}, {0.13, 0.01, 0.15, 0.05}, {0.3, 0.01, 0.3, 0.1}, {0.4, 1, 1, 1}, {17, 1, 20, 10}, {300, 1, 300, 100},
+	} {
+		got := amountAxis([]chartLine{{points: []chartPoint{{value: tc.top}}}}, tc.least)
+		if got.low != 0 || math.Abs(got.high-tc.high) > 1e-9 || math.Abs(got.step-tc.step) > 1e-9 {
+			t.Errorf("axis up to %v = %+v, want 0 to %v by %v", tc.top, got, tc.high, tc.step)
 		}
 	}
 }
 
 func TestEndLabels_DoNotOverlap(t *testing.T) {
 	line := func(name string, v float64) chartLine { return chartLine{name: name, points: []chartPoint{{value: v}}} }
-	var b strings.Builder
-	drawEndLabels(&b, []chartLine{line("low", 0), line("x", 100), line("y", 98)}, 0, func(v float64) float64 { return 100 - v })
-	got := regexp.MustCompile(`class="end" x="10" y="([^"]*)"`).FindAllStringSubmatch(b.String(), -1)
-	if len(got) != 3 || got[0][1] != "4.0" || got[1][1] != "19.0" || got[2][1] != "104.0" {
-		t.Errorf("label heights = %v, want 4, 19 and 104", got)
+	for _, tc := range []struct {
+		name   string
+		values []float64
+		want   []string
+	}{
+		{"pushed down", []float64{0, 100, 98}, []string{"4.0", "19.0", "104.0"}},
+		{"kept above the bottom", []float64{0, 1, 2}, []string{"74.0", "89.0", "104.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var lines []chartLine
+			for _, v := range tc.values {
+				lines = append(lines, line("x", v))
+			}
+			var b strings.Builder
+			drawEndLabels(&b, lines, panel{format: wholePercent}, 100, func(v float64) float64 { return 100 - v })
+			var got []string
+			for _, m := range regexp.MustCompile(`class="end" x="26" y="([^"]*)"`).FindAllStringSubmatch(b.String(), -1) {
+				got = append(got, m[1])
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("label heights = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// tips returns the tooltips of a panel.
+func tips(p panelView) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`data-tip="([^"]*)"`).FindAllStringSubmatch(string(p.SVG), -1) {
+		out = append(out, strings.ReplaceAll(html.UnescapeString(m[1]), "\n", " | "))
+	}
+	return out
+}
+
+func TestSuiteChart_ShowsPriceAndTimePerCase(t *testing.T) {
+	dear, quick := trial("a", 100), trial("b", 100)
+	dear.CostUSD, dear.WallMS = 3, 30_000
+	quick.CostIncludesJudge = true
+	launches := []store.Launch{
+		visualRun("1", "m", 0, "", dear, dear, trial("b", 100)), // two trials of a cost no more per case
+		visualRun("2", "m", 1, "", quick),
+	}
+	page := pageOf("visual", launches...)
+	var names []string
+	for _, p := range page.Charts[noFlow].Panels {
+		names = append(names, p.Name)
+	}
+	if want := []string{"Passing", "Price per case", "Time per case"}; !slices.Equal(names, want) {
+		t.Fatalf("panels = %q, want %q", names, want)
+	}
+	for m, want := range map[int][]string{
+		pricing: {"1 Dec 09:00, m low | $2.00 per case", "2 Dec 09:00, m low | $2.00 per case incl. judge"},
+		timing:  {"1 Dec 09:00, m low | 20 s per case", "2 Dec 09:00, m low | 20 s per case"},
+	} {
+		if got := tips(page.Charts[noFlow].Panels[m]); !slices.Equal(got, want) {
+			t.Errorf("%s tooltips = %q, want %q", names[m], got, want)
+		}
+	}
+	if page.Judge != judgeNote(true) {
+		t.Errorf("judge note = %q", page.Judge)
+	}
+	if total := pageOf("", launches...); len(total.Charts) != 1 || len(total.Charts[0].Panels) != 1 || total.Judge != "" {
+		t.Errorf("the total shows more than health: %d charts, judge note %q", len(total.Charts), total.Judge)
 	}
 }
 
