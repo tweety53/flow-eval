@@ -24,6 +24,7 @@ func NewHandler(st *store.Store, casesRoot string) http.Handler {
 	mux.HandleFunc("GET /{$}", historyHandler(st, casesRoot, cases.KindGeneric))
 	mux.HandleFunc("GET /prod", historyHandler(st, casesRoot, cases.KindProd))
 
+	mux.HandleFunc("GET /cases", firstCaseHandler(st, casesRoot))
 	mux.HandleFunc("GET /cases/{kind}/{suite}/{id}", caseHandler(st, casesRoot))
 	mux.HandleFunc("GET /cases/{kind}/{suite}/{id}/runs/{launch}", caseRunHandler(st, casesRoot))
 	for _, name := range []string{"mockup.png", "capture.png"} {

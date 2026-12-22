@@ -79,23 +79,28 @@ func casePath(kind string, key caseKey) string {
 	return "/cases/" + kind + "/" + key.suite + "/" + url.PathEscape(key.id)
 }
 
-// findCase returns the case a request's path names, and all cases of its kind. It answers the
-// request itself when ok is false.
-func findCase(w http.ResponseWriter, r *http.Request, casesRoot string) (c cases.Case, all []cases.Case, ok bool) {
-	kind, suite, id := r.PathValue("kind"), r.PathValue("suite"), r.PathValue("id")
-	if !slices.Contains(cases.Kinds, kind) {
-		http.NotFound(w, r)
-		return c, nil, false
-	}
-	all, invalid, err := cases.LoadAll(casesRoot, kind, "")
+// loadCases returns every case of both kinds, ordered by kind, role and id. It answers the request
+// itself when ok is false.
+func loadCases(w http.ResponseWriter, r *http.Request, casesRoot string) (all []cases.Case, ok bool) {
+	all, invalid, err := cases.LoadAll(casesRoot, cases.KindAll, "")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return c, nil, false
+		return nil, false
 	}
 	for _, problem := range invalid {
 		slog.WarnContext(r.Context(), "invalid case left out", "err", problem)
 	}
-	i := slices.IndexFunc(all, func(c cases.Case) bool { return c.Role == suite && c.ID == id })
+	return all, true
+}
+
+// findCase returns the case a request's path names, and all cases. It answers the request itself
+// when ok is false.
+func findCase(w http.ResponseWriter, r *http.Request, casesRoot string) (c cases.Case, all []cases.Case, ok bool) {
+	kind, suite, id := r.PathValue("kind"), r.PathValue("suite"), r.PathValue("id")
+	if all, ok = loadCases(w, r, casesRoot); !ok {
+		return c, nil, false
+	}
+	i := slices.IndexFunc(all, func(c cases.Case) bool { return c.Kind == kind && c.Role == suite && c.ID == id })
 	if i < 0 {
 		http.NotFound(w, r)
 		return c, nil, false
@@ -103,40 +108,78 @@ func findCase(w http.ResponseWriter, r *http.Request, casesRoot string) (c cases
 	return all[i], all, true
 }
 
-// caseHandler serves one case's page; ?model= and ?effort= narrow it to one model.
+// selectorGroups splits all into the case selector's groups, one per kind and suite that has a
+// case, in the order it lists them.
+func selectorGroups(all []cases.Case) [][]cases.Case {
+	var groups [][]cases.Case
+	for _, kind := range cases.Kinds {
+		for _, suite := range cases.Roles {
+			var group []cases.Case
+			for _, c := range all {
+				if c.Kind == kind && c.Role == suite {
+					group = append(group, c)
+				}
+			}
+			if len(group) > 0 {
+				groups = append(groups, group)
+			}
+		}
+	}
+	return groups
+}
+
+// caseHandler serves the page of the case its path names.
 func caseHandler(st *store.Store, casesRoot string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		c, all, ok := findCase(w, r, casesRoot)
+		if c, all, ok := findCase(w, r, casesRoot); ok {
+			serveCasePage(w, r, st, c, all)
+		}
+	}
+}
+
+// firstCaseHandler serves the page of the case the selector lists first.
+func firstCaseHandler(st *store.Store, casesRoot string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		all, ok := loadCases(w, r, casesRoot)
 		if !ok {
 			return
 		}
-		reported, err := st.ReportedModels(r.Context())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		if len(all) == 0 {
+			http.Error(w, "no cases", http.StatusNotFound)
 			return
 		}
-		options := modelOptions(reported)
-		var picked *modelOption
-		if name, effort := r.URL.Query().Get("model"), r.URL.Query().Get("effort"); name != "" {
-			i := slices.IndexFunc(options, func(o modelOption) bool { return o.name() == name && o.effort == effort })
-			if i < 0 {
-				http.NotFound(w, r)
-				return
-			}
-			picked = &options[i]
-		}
-		stored, err := st.History(r.Context(), store.HistoryFilter{Kind: c.Kind, Role: c.Role, CaseID: c.ID, Limit: _historyLaunches})
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		page := newCasePage(c, all, options, picked, stored)
-		if page.About, err = newAbout(c); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		renderHTML(w, caseTmpl, page)
+		serveCasePage(w, r, st, selectorGroups(all)[0][0], all)
 	}
+}
+
+// serveCasePage renders c's page; ?model= and ?effort= narrow it to one model.
+func serveCasePage(w http.ResponseWriter, r *http.Request, st *store.Store, c cases.Case, all []cases.Case) {
+	reported, err := st.ReportedModels(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	options := modelOptions(reported)
+	var picked *modelOption
+	if name, effort := r.URL.Query().Get("model"), r.URL.Query().Get("effort"); name != "" {
+		i := slices.IndexFunc(options, func(o modelOption) bool { return o.name() == name && o.effort == effort })
+		if i < 0 {
+			http.NotFound(w, r)
+			return
+		}
+		picked = &options[i]
+	}
+	stored, err := st.History(r.Context(), store.HistoryFilter{Kind: c.Kind, Role: c.Role, CaseID: c.ID, Limit: _historyLaunches})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	page := newCasePage(c, all, options, picked, stored)
+	if page.About, err = newAbout(c); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	renderHTML(w, caseTmpl, page)
 }
 
 // caseImageHandler serves one of a visual case's two images.
@@ -249,17 +292,18 @@ func (r *caseRun) title() string {
 func newCasePage(c cases.Case, all []cases.Case, options []modelOption, picked *modelOption, stored []store.Launch) casePage {
 	key := caseKey{c.Role, c.ID}
 	page := casePage{Kind: c.Kind, Case: c, Path: casePath(c.Kind, key), Sides: _sideNames, Recent: _recentTrials}
-	for _, suite := range cases.Roles {
+	for _, listed := range selectorGroups(all) {
+		kind, suite := listed[0].Kind, listed[0].Role
 		group := caseGroup{Name: suite}
-		for _, other := range all {
-			if other.Role == suite {
-				k := caseKey{suite, other.ID}
-				group.Cases = append(group.Cases, caseChoice{ID: other.ID, Path: casePath(c.Kind, k), Selected: k == key})
-			}
+		if kind == cases.KindProd {
+			group.Name = kind + " " + suite
 		}
-		if len(group.Cases) > 0 {
-			page.Suites = append(page.Suites, group)
+		for _, other := range listed {
+			k := caseKey{suite, other.ID}
+			selected := kind == c.Kind && k == key
+			group.Cases = append(group.Cases, caseChoice{ID: other.ID, Path: casePath(kind, k), Selected: selected})
 		}
+		page.Suites = append(page.Suites, group)
 	}
 
 	var runs []*caseRun

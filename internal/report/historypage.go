@@ -504,7 +504,7 @@ var _sharedTmpl = template.Must(template.New("shared").Funcs(template.FuncMap{
 {{- if .Explainable}}<div class="small">{{.Why}} <a href="/runs/{{.RunID}}#case-{{.CaseID}}">Open</a></div>{{end}}</div>
 {{- else}}<div class="h">not run</div>{{end}}{{end}}
 
-{{- define "header"}}<header><h1>flow-eval</h1><nav class="pages" aria-label="Case set"><a href="/"{{if eq .Kind "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq .Kind "prod"}} aria-current="page"{{end}}>Prod</a></nav><a href="/diff?kind={{.Kind}}" class="small">Compare runs</a></header>{{end}}`))
+{{- define "header"}}<header><h1>flow-eval</h1><nav class="pages" aria-label="Case set"><a href="/"{{if eq .Kind "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq .Kind "prod"}} aria-current="page"{{end}}>Prod</a></nav><a href="/cases" class="small">Cases</a><a href="/diff?kind={{.Kind}}" class="small">Compare runs</a></header>{{end}}`))
 
 var historyTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("history").Parse(`{{define "lane"}}{{if .Ran}}<div><span class="num">{{.Passed}}/{{.Scored}}</span>
 {{- if .Text}} <span class="muted">{{.Text}}</span>{{else}}
@@ -571,7 +571,7 @@ const historyCSS = `
 *{box-sizing:border-box}
 body{margin:0 auto;max-width:900px;padding:24px 20px 60px;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
-header{display:flex;justify-content:space-between;align-items:baseline}h1{font-size:16px;margin:0}
+header{display:flex;justify-content:space-between;align-items:baseline;gap:18px}h1{font-size:16px;margin:0}
 .pages{display:flex;gap:18px;margin-right:auto;margin-left:28px}.pages a{color:var(--muted)}.pages a[aria-current]{color:var(--fg);font-weight:600}
 .empty{margin-top:56px;max-width:560px}.empty h2{font-size:20px;margin:0 0 6px}.empty h3{font-size:13px;margin:18px 0 2px}.empty p{margin:0}.empty li{overflow-wrap:anywhere}.empty ul{margin:0;padding:0;list-style:none}
 .muted{color:var(--muted)}.small{font-size:12px}.worse{color:var(--bad)}.better{color:var(--ok)}.warn{color:var(--warn)}

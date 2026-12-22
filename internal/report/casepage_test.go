@@ -552,3 +552,67 @@ func TestCallAbout(t *testing.T) {
 		}
 	}
 }
+
+func TestCasesPage_ShowsTheFirstCaseAndReachesEveryCase(t *testing.T) {
+	root := t.TempDir()
+	writeCase(t, root, "impl", "lru", map[string]string{"task.md": "Write the cache", "fixture/go.mod": "module x"})
+	writeCase(t, root, "review", "leak", map[string]string{"diff.patch": "+x\n", "labels.json": `{"defects":[]}`})
+	prod := filepath.Join(root, "prod", "visual", "p1")
+	if err := os.MkdirAll(prod, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"case.json":  `{"id":"p1","role":"visual","title":"P","source":{"repo":"gymie"}}`,
+		"mockup.png": "png", "capture.png": "png", "labels.json": `{"verdict":"match"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(prod, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	h := NewHandler(st, root)
+
+	for _, path := range []string{"/cases", "/cases/prod/visual/p1"} {
+		page := get(t, h, path)
+		for _, want := range []string{
+			`<optgroup label="review"><option value="/cases/generic/review/leak"`,
+			`<optgroup label="impl"><option value="/cases/generic/impl/lru"`,
+			`<optgroup label="prod visual"><option value="/cases/prod/visual/p1"`,
+			`aria-label="Model and effort"`,
+		} {
+			if !strings.Contains(page, want) {
+				t.Errorf("%s misses %q", path, want)
+			}
+		}
+	}
+	if want := `<option value="/cases/generic/review/leak" selected>`; !strings.Contains(get(t, h, "/cases"), want) {
+		t.Errorf("/cases does not open on the first case: misses %q", want)
+	}
+}
+
+func TestCasesPage_RespectsThePickedModel(t *testing.T) {
+	h := caseServer(t)
+	if got, want := rowIDs(get(t, h, "/cases?model=sonnet&effort=high")), "high"; got != want {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+	for _, path := range []string{"/cases?model=nope&effort=low", "/cases/"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s answered %d, want 404", path, rec.Code)
+		}
+	}
+}
+
+func TestPages_LinkToCases(t *testing.T) {
+	h := caseServer(t)
+	for _, path := range []string{"/", "/prod", "/cases", "/cases/generic/impl/lru"} {
+		if page := get(t, h, path); !strings.Contains(page, `<a href="/cases" class="small">Cases</a>`) {
+			t.Errorf("%s has no link to the cases page", path)
+		}
+	}
+}
