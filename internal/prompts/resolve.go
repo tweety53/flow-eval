@@ -69,17 +69,15 @@ func resolveFlow(role, flowRole, agentsDir string) (Resolved, error) {
 
 	switch flowRole {
 	case "implementer":
-		files = []string{"skills/flow/worker-brief.md"}
-		label = "skills/flow/worker-brief.md"
+		files = []string{"skills/flow/implementers/implement.md"}
+		label = "skills/flow/implementers/implement.md"
 		suffix = `
 ---
-## Eval Task: {{.Title}}
+## Task: {{.Title}}
 
 {{.Task}}
 
-## Eval Harness Constraints
-- Edit files directly in the current working directory (already an isolated workspace on branch ` + "`eval-trial`" + `; do NOT create a separate git worktree or commit/push).
-- Run the project's tests (` + "`go vet ./...`" + ` and ` + "`go test -race -count=1 ./...`" + `) before finishing.
+Edit files directly in the current working directory (already an isolated workspace on branch ` + "`eval-trial`" + `; do NOT create a separate git worktree) and run the project's tests before finishing.
 `
 	case "review-primary", "review-principles", "review-failure-modes", "review-security", "review-performance", "review-test-sanity", "review-mutation":
 		lens := strings.TrimPrefix(flowRole, "review-")
@@ -96,15 +94,14 @@ Return ONLY valid JSON matching this schema:
 ` + "```diff\n{{.Diff}}\n```" + `
 `
 	case "visual-verify":
-		files = []string{"skills/flow/visual-verify.md"}
-		label = "skills/flow/visual-verify.md"
+		files = []string{"skills/flow/visual/verifier.md"}
+		label = "skills/flow/visual/verifier.md"
 		suffix = `
 ---
-## Eval Visual Pair
+## Pair to Compare
 - Mockup: {{.Mockup}}
 - Capture: {{.Capture}}
 
-Read both images and apply the visual verification standards above (no dev server or capture script needed; both PNGs are provided).
 Return ONLY valid JSON matching this schema:
 {"verdict":"match|mismatch","defects":["short description of each visual difference"]}
 `
