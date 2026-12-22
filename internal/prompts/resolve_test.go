@@ -48,3 +48,44 @@ func TestResolveBasicAndFlow(t *testing.T) {
 		t.Fatalf("Resolve visual: %+v err=%v", visP, err)
 	}
 }
+
+// A flow review role reads its prompt from the agents checkout, so every reviewer
+// that checkout ships must resolve and a deleted one must be refused by name.
+func TestResolveReviewRoles(t *testing.T) {
+	aDir := t.TempDir()
+	dir := filepath.Join(aDir, "skills", "flow", "reviewers")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"common", "primary", "test-proof"} {
+		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte("# "+name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		role    string
+		want    string
+		wantErr string
+	}{
+		{role: "review-primary", want: "# primary\n"},
+		{role: "review-test-proof", want: "# test-proof\n"},
+		{role: "review-mutation", wantErr: `unknown --flow-role "review-mutation"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.role, func(t *testing.T) {
+			got, err := Resolve("review", tt.role, "", "", aDir)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Resolve(%s) error = %v, want %q", tt.role, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Resolve(%s): %v", tt.role, err)
+			}
+			if !strings.HasPrefix(got.Text, "# common\n") || !strings.Contains(got.Text, tt.want) {
+				t.Errorf("Resolve(%s) text = %q, want common then %q", tt.role, got.Text, tt.want)
+			}
+		})
+	}
+}

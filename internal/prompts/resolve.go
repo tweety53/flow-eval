@@ -79,7 +79,7 @@ func resolveFlow(role, flowRole, agentsDir string) (Resolved, error) {
 
 Edit files directly in the current working directory (already an isolated workspace on branch ` + "`eval-trial`" + `; do NOT create a separate git worktree) and run the project's tests before finishing.
 `
-	case "review-primary", "review-principles", "review-failure-modes", "review-security", "review-performance", "review-test-sanity", "review-mutation":
+	case "review-primary", "review-test-proof":
 		lens := strings.TrimPrefix(flowRole, "review-")
 		files = []string{"skills/flow/reviewers/common.md", "skills/flow/reviewers/" + lens + ".md"}
 		label = "skills/flow/reviewers/" + lens + ".md"

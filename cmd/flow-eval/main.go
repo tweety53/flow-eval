@@ -78,7 +78,7 @@ func runCmd(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	role := fs.String("role", "", "role: impl, review, or visual")
 	useFlow := fs.Bool("flow", false, "use the default /flow prompt for --role (implementer, review-primary, or visual-verify)")
-	flowRole := fs.String("flow-role", "", "specific /flow role prompt (implementer, review-primary, review-principles, review-failure-modes, visual-verify)")
+	flowRole := fs.String("flow-role", "", "specific /flow role prompt (implementer, review-primary, review-test-proof, visual-verify)")
 	harnessName := fs.String("harness", "claude", "harness: claude or agy")
 	model := fs.String("model", "", "model name (e.g. sonnet, haiku, opus)")
 	effort := fs.String("effort", "low", "effort level")
