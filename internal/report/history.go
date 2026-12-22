@@ -73,8 +73,8 @@ type launch struct {
 	health bool   // false for a run of a custom prompt or a flow role other than its suite's default
 	note   string
 	cells  [sides]map[caseKey]*cell
-	runs   [sides]map[string][]string // suite -> run ids
-	ids    map[string][]string        // suite -> case ids run or requested, sorted
+	runs   [sides]map[string]string // suite -> run id
+	ids    map[string][]string      // suite -> case ids run or requested, sorted
 }
 
 // newHistory turns stored launches, oldest first, into rows. all holds the kind's current cases.
@@ -109,7 +109,7 @@ func newLaunch(s store.Launch, suiteHasCases map[string]bool) *launch {
 	}
 	l.series = l.model
 	for side := range sides {
-		l.cells[side], l.runs[side] = map[caseKey]*cell{}, map[string][]string{}
+		l.cells[side], l.runs[side] = map[caseKey]*cell{}, map[string]string{}
 	}
 	ids := map[string]map[string]bool{}
 	var variant []string // what sets the launch apart from a stock one
@@ -125,7 +125,7 @@ func newLaunch(s store.Launch, suiteHasCases map[string]bool) *launch {
 		if prompts.IsCustom(r.Role, r.PromptName) {
 			variant = append(variant, "prompt "+r.PromptName)
 		}
-		l.runs[side][r.Role] = append(l.runs[side][r.Role], r.ID)
+		l.runs[side][r.Role] = r.ID
 		if ids[r.Role] == nil {
 			ids[r.Role] = map[string]bool{}
 		}

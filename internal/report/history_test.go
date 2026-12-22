@@ -455,6 +455,31 @@ func TestRow_ShowsWhatChanged(t *testing.T) {
 	}
 }
 
+func TestSuiteSummary_ShowsEachSideInItsColumn(t *testing.T) {
+	quick := trial("a", 0)
+	quick.WallMS, quick.CostUSD = 3000, 0.5
+	var b strings.Builder
+	page := pageOf("", both(visualRun("base", "m", 0, "", quick), visualRun("flow", "m", 0, "visual-verify", trial("a", 100))))
+	if err := historyTmpl.Execute(&b, page); err != nil {
+		t.Fatal(err)
+	}
+	_, summary, _ := strings.Cut(b.String(), "cases/generic/visual/</span></span>")
+	summary, _, _ = strings.Cut(summary, "</summary>")
+	columns := regexp.MustCompile(`<[^>]*>|\s+`).ReplaceAllString(strings.ReplaceAll(summary, `<a class="open small" href="/runs/`, "|"), " ")
+	got := strings.Split(columns, "|")[1:] // drop what precedes the first link
+	for i, want := range []string{
+		`base">Open run 0/1 first run avg 3 s · $0.50 total`,
+		`flow">Open run 1/1 first run avg 10 s · $1.00 total`,
+	} {
+		if len(got) != sides {
+			t.Fatalf("suite summary has %d linked columns, want %d: %q", len(got), sides, got)
+		}
+		if text := strings.Join(strings.Fields(got[i]), " "); text != want {
+			t.Errorf("%s column = %q, want %q", _sideNames[i], text, want)
+		}
+	}
+}
+
 func TestComparePage_PicksRuns(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
 	if err != nil {

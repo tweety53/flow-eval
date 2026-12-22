@@ -65,7 +65,7 @@ type suiteView struct {
 	Name  string
 	Open  bool
 	Lanes [sides]laneView
-	Runs  [sides][]string // run ids, linked to their detail pages
+	Runs  [sides]string // run id, "" when the side did not run; linked to its detail page
 	Cases []caseView
 }
 
@@ -325,7 +325,7 @@ func newRow(l *launch, repos map[caseKey]string) rowView {
 			suite.Cases = append(suite.Cases, view)
 		}
 		row.Suites = append(row.Suites, suite)
-		if l.runs[noFlow][name] != nil && l.runs[withFlow][name] != nil {
+		if l.runs[noFlow][name] != "" && l.runs[withFlow][name] != "" {
 			row.Compare = true
 		}
 	}
@@ -505,7 +505,7 @@ var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
 <details class="run" id="{{.ID}}"><summary class="g"><span class="n"><b>{{.When}}</b> &nbsp;<span class="muted">{{.Model}}{{with .Note}}, {{.}}{{end}}</span></span>{{range .Lanes}}{{template "lane" .}}{{end}}</summary><div class="in">
 {{- range $suite := .Suites}}
 <details{{if .Open}} open{{end}}><summary class="g"><span class="n">{{.Name}} &nbsp;<span class="small muted">cases/{{$.Kind}}/{{.Name}}/</span></span>
-{{- range $side, $lane := .Lanes}}<div>{{range index $suite.Runs $side}}<a class="open small" href="/runs/{{.}}">Open run</a>{{end}}{{template "lane" $lane}}{{if $lane.Ran}}{{template "spend" $lane}}{{end}}</div>{{end}}</summary><div class="case">
+{{- range $side, $lane := .Lanes}}<div>{{with index $suite.Runs $side}}<a class="open small" href="/runs/{{.}}">Open run</a>{{end}}{{template "lane" $lane}}{{if $lane.Ran}}{{template "spend" $lane}}{{end}}</div>{{end}}</summary><div class="case">
 {{- range .Cases}}
 <div class="g"><span class="name">{{.ID}}{{with .Repo}}<div class="small muted">{{template "source" .}}</div>{{end}}</span>{{range .Results}}{{template "result" .}}{{end}}</div>
 {{- end}}</div></details>
