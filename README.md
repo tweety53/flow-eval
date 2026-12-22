@@ -41,18 +41,30 @@ go build -o flow-eval ./cmd/flow-eval
 | `show <run-id>` | Print structured run summary, the judge and its cost, and per-case results, with the run's turns, tool calls, cached and thinking tokens, time split and exact model. Supports `--json`, which holds every trial's tool calls. |
 | `diff <base> <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Refuses runs of different roles or case kinds. Exits `0` (same/improved), `1` (regressed), or `2` (error, no shared or no scored cases, or `--strict` case mismatch). |
 | `delete <run-id>` | Delete a run and its trials from SQLite. |
-| `serve` | Serve the local web UI (`/` for generic cases, `/prod` for prod cases, `/cases`, `/cases/{kind}/{suite}/{id}`, `/runs/{id}`, `/diff`, `/api/runs`, `/api/diff`) from SQLite and the cases under `--root`. |
+| `serve` | Serve the local web UI (`/` for the summary, `/history` for generic runs, `/prod` for prod runs, `/cases`, `/cases/{kind}/{suite}/{id}`, `/runs/{id}`, `/diff`, `/api/runs`, `/api/diff`) from SQLite and the cases under `--root`. |
 | `cases` | List and validate all cases under `cases/`. Supports `--cases-kind`, `--role` and `--json`. |
 
 ## Web UI
 
-The Generic and Prod pages show the same thing for their own cases, and are never summed:
+### Summary
+
+The front page (`/`) answers which model to use, for each role on its own. It takes each case's latest scored result per model (with its effort) and side, as health does, and counts generic and prod cases together.
+
+- **Verdict**: of the models that pass the most cases with flow, the cheapest, with its price margin over the others that pass as many. When they all tie it says that quality cannot separate them. Only models with a flow result for every case that any model has run with flow are compared; the others are named with what they miss. There is no verdict with fewer than two such models, or when models tie and not every price of theirs is recorded.
+- **Table**: a "no flow" and a "flow" row per model, cheapest with flow first: cases passed, cases better or worse than without flow, and the average model price (without the judge's) and time per case. Time and price differences are shown from 20% up, and only differences of 20% or more are coloured. Flow is compared with no flow over the cases that have a result on both sides; the row says so when that leaves some out.
+- **Cases worth opening**: the cases some model or side did not pass with a full score, with the reason for the lowest one, linked to the case's page.
+
+One run per case is an early signal, not proof; the page says so.
+
+### History
+
+The Generic (`/history`) and Prod (`/prod`) pages show the same thing for their own cases, and are never summed:
 
 - **Health**: the share of cases passing, by each case's latest scored result per model and flow side. A partial run updates only the cases it ran. With `-k` above 1 a case passes when more than half of its scored trials pass. Every version of a model counts as that model, however it was passed: `sonnet` and `claude-sonnet-5-6` are one, `sonnet` at another effort is not. A model drops out when it has not run in the 30 days before the latest counted run, and a deleted case no longer counts.
 - **Chart**: health after each run, in total or per suite and model. A suite's tab also charts each model's price and time per case: the average of one trial of each case, by the same latest results as health.
 - **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Each side of a row shows the average time and model price per case (one trial of each scored case, without the judge's price or trials lost to an infra error). Inside an expanded run, each suite has an **Open run** link per side to that run's page (`/runs/{id}`: cases, trials, the judge's verdict, what the agent did, output, patch and log), which links back. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
 
-**Cases** (`/cases`), linked from the header of the history and case pages, opens the first case's page; its selector reaches every case, generic and prod. A case's name in an expanded run opens that case's page.
+**Cases** (`/cases`), linked from the header of every page, opens the first case's page; its selector reaches every case, generic and prod. A case's name in an expanded run opens that case's page.
 
 ### One case
 

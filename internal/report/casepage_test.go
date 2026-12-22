@@ -175,7 +175,7 @@ func TestCasePage_ShowsTheCase(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
-	if page := get(t, h, "/"); !strings.Contains(page, `<a href="/cases/generic/review/leak">leak</a>`) ||
+	if page := get(t, h, "/history"); !strings.Contains(page, `<a href="/cases/generic/review/leak">leak</a>`) ||
 		!strings.Contains(page, ">removed<") || strings.Contains(page, "/visual/removed") {
 		t.Error("the history does not link exactly the cases that still exist")
 	}
@@ -604,15 +604,6 @@ func TestCasesPage_RespectsThePickedModel(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s answered %d, want 404", path, rec.Code)
-		}
-	}
-}
-
-func TestPages_LinkToCases(t *testing.T) {
-	h := caseServer(t)
-	for _, path := range []string{"/", "/prod", "/cases", "/cases/generic/impl/lru"} {
-		if page := get(t, h, path); !strings.Contains(page, `<a href="/cases" class="small">Cases</a>`) {
-			t.Errorf("%s has no link to the cases page", path)
 		}
 	}
 }

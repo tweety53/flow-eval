@@ -491,7 +491,7 @@ var caseTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("case").Func
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>flow-eval — {{.Case.ID}}</title>
 <style>` + historyCSS + caseCSS + `</style></head><body>
-{{template "header" .}}
+{{template "header" header "cases" .Kind}}
 <form class="pick" autocomplete="off"><select class="c" aria-label="Case">
 {{- range .Suites}}<optgroup label="{{.Name}}">{{range .Cases}}<option value="{{.Path}}"{{if .Selected}} selected{{end}}>{{.ID}}</option>{{end}}</optgroup>{{end}}</select>
 <select class="m" aria-label="Model and effort"><option value="">All models</option>

@@ -85,7 +85,7 @@ func TestPages_ShowWhatTheAgentDid(t *testing.T) {
 		}, "not recorded"},
 		{"/runs/old", []string{"exact model not recorded", "Turns not recorded tool calls not recorded", "turns and tool calls not recorded"}, "Tool calls ("},
 		{"/runs/agy", []string{"model alias gemini-4-neon-low, exact model not reported", "1 turn · 0 tool calls", "Turns 1 0 tool calls, some trials not fully recorded"}, "Tool calls ("},
-		{"/", []string{"3 turns · 2 tool calls 88.0k cached · 164 thinking tokens model 3.4s · tools 0.1s", "turns and tool calls not recorded"}, "kiwi"},
+		{"/history", []string{"3 turns · 2 tool calls 88.0k cached · 164 thinking tokens model 3.4s · tools 0.1s", "turns and tool calls not recorded"}, "kiwi"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			page := text(get(t, h, tc.path))

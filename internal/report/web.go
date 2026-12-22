@@ -16,12 +16,13 @@ import (
 	"github.com/tweety53/flow-eval/internal/trace"
 )
 
-// NewHandler returns an HTTP handler serving the Generic and Prod history pages, case and run detail
-// pages, the side-by-side diff view, and JSON API endpoints. casesRoot is read on every history request,
-// so a case added while serving shows up at once.
+// NewHandler returns an HTTP handler serving the summary, the Generic and Prod history pages, case and run
+// detail pages, the side-by-side diff view, and JSON API endpoints. casesRoot is read on every page
+// request, so a case added while serving shows up at once.
 func NewHandler(st *store.Store, casesRoot string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", historyHandler(st, casesRoot, cases.KindGeneric))
+	mux.HandleFunc("GET /{$}", summaryHandler(st, casesRoot))
+	mux.HandleFunc("GET /history", historyHandler(st, casesRoot, cases.KindGeneric))
 	mux.HandleFunc("GET /prod", historyHandler(st, casesRoot, cases.KindProd))
 
 	mux.HandleFunc("GET /cases", firstCaseHandler(st, casesRoot))
@@ -228,7 +229,7 @@ var funcMap = template.FuncMap{
 		if kind == cases.KindProd {
 			return "/prod"
 		}
-		return "/"
+		return "/history"
 	},
 	"upper":     strings.ToUpper,
 	"pct":       func(v float64) string { return fmt.Sprintf("%.0f%%", v*100) },
@@ -371,7 +372,9 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
     <div class="muted small">{{.ReportedModel}}</div>
   </div>
   <nav>
-    <a href="{{home .Summary.CaseKind}}">← All Runs</a>
+    <a href="/">Summary</a>
+    <a href="{{home .Summary.CaseKind}}">History</a>
+    <a href="/cases">Cases</a>
     <a class="btn" href="/diff?role={{.Summary.Role}}&cand={{.Summary.ID}}">Compare →</a>
   </nav>
 </header>
@@ -444,12 +447,16 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
 <header>
   <h1>Compare Runs <span class="muted small">{{.Kind}} cases</span></h1>
   <nav>
-    <a href="{{home .Kind}}">← All Runs</a>
-    {{range .Roles}}
-    <a href="/diff?kind={{$.Kind}}&role={{.}}{{if $.LaunchID}}&launch={{$.LaunchID}}{{end}}" class="{{if eq $.Role .}}active{{end}}">{{.}}</a>
-    {{end}}
+    <a href="/">Summary</a>
+    <a href="{{home .Kind}}">History</a>
+    <a href="/cases">Cases</a>
   </nav>
 </header>
+<nav aria-label="Role" style="margin-bottom:12px">
+  {{range .Roles}}
+  <a href="/diff?kind={{$.Kind}}&role={{.}}{{if $.LaunchID}}&launch={{$.LaunchID}}{{end}}" class="{{if eq $.Role .}}active{{end}}">{{.}}</a>
+  {{end}}
+</nav>
 {{if .Error}}{{else if lt (len .RoleRuns) 2}}
   <p class="muted">Need at least 2 <strong>{{.Kind}} {{.Role}}</strong> runs to compare (currently {{len .RoleRuns}}). Run another model or effort to compare side by side.</p>
 {{else}}

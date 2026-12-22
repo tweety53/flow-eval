@@ -451,18 +451,27 @@ func drift(cells []*cell) string {
 		now, before float64
 		up, down    string
 	}{{sec, secBefore, "slower", "faster"}, {cost, costBefore, "costlier", "cheaper"}} {
-		if m.before == 0 {
-			continue
-		}
-		change := int(math.Round((m.now/m.before - 1) * 100))
-		switch {
-		case change >= _driftPercent:
+		switch change := driftPercent(m.now, m.before); {
+		case change > 0:
 			out = append(out, fmt.Sprintf("%d%% %s", change, m.up))
-		case change <= -_driftPercent:
+		case change < 0:
 			out = append(out, fmt.Sprintf("%d%% %s", -change, m.down))
 		}
 	}
 	return strings.Join(out, ", ")
+}
+
+// driftPercent is the whole percentage now differs from before by, or 0 when that is less than
+// _driftPercent or before is 0.
+func driftPercent(now, before float64) int {
+	if before == 0 {
+		return 0
+	}
+	change := int(math.Round((now/before - 1) * 100))
+	if max(change, -change) < _driftPercent {
+		return 0
+	}
+	return change
 }
 
 func seconds(v float64) string { return fmt.Sprintf("%.0f s", math.Round(v)) }
@@ -474,11 +483,15 @@ func price(v float64) string {
 	return fmt.Sprintf("$%.2f", v)
 }
 
-// _sharedTmpl holds what the history and case pages both show.
+// headerView marks the current page in the header; Kind, when set, is the one to compare runs of.
+type headerView struct{ Page, Kind string }
+
+// _sharedTmpl holds what the summary, history and case pages share.
 var _sharedTmpl = template.Must(template.New("shared").Funcs(template.FuncMap{
 	"home":   funcMap["home"],
 	"plural": plural,
 	"abs":    func(n int) int { return max(n, -n) },
+	"header": func(page, kind string) headerView { return headerView{page, kind} },
 }).Parse(`{{define "charts"}}{{range .}}<div>{{with .Title}}<h2>{{.}}</h2>{{end}}
 {{- range .Panels}}{{with .Name}}<div class="p">{{.}}</div>{{end}}{{.SVG}}{{end}}</div>{{end}}{{end}}
 
@@ -504,7 +517,7 @@ var _sharedTmpl = template.Must(template.New("shared").Funcs(template.FuncMap{
 {{- if .Explainable}}<div class="small">{{.Why}} <a href="/runs/{{.RunID}}#case-{{.CaseID}}">Open</a></div>{{end}}</div>
 {{- else}}<div class="h">not run</div>{{end}}{{end}}
 
-{{- define "header"}}<header><h1>flow-eval</h1><nav class="pages" aria-label="Case set"><a href="/"{{if eq .Kind "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq .Kind "prod"}} aria-current="page"{{end}}>Prod</a></nav><a href="/cases" class="small">Cases</a><a href="/diff?kind={{.Kind}}" class="small">Compare runs</a></header>{{end}}`))
+{{- define "header"}}<header><h1>flow-eval</h1><nav class="pages" aria-label="Pages"><a href="/"{{if eq .Page "summary"}} aria-current="page"{{end}}>Summary</a><a href="/history"{{if eq .Page "history"}} aria-current="page"{{end}}>History</a></nav><a href="/cases"{{if eq .Page "cases"}} aria-current="page"{{end}} class="small">Cases</a><a href="/diff{{with .Kind}}?kind={{.}}{{end}}" class="small">Compare runs</a></header>{{end}}`))
 
 var historyTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("history").Parse(`{{define "lane"}}{{if .Ran}}<div><span class="num">{{.Passed}}/{{.Scored}}</span>
 {{- if .Text}} <span class="muted">{{.Text}}</span>{{else}}
@@ -522,7 +535,8 @@ var historyTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("history"
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>flow-eval — {{.Kind}} cases</title>
 <style>` + historyCSS + `</style></head><body>
-{{template "header" .}}
+{{template "header" header "history" .Kind}}
+<nav class="tabs kinds" aria-label="Case set"><a href="/history"{{if eq .Kind "generic"}} aria-current="page"{{end}}>Generic</a><a href="/prod"{{if eq .Kind "prod"}} aria-current="page"{{end}}>Prod</a></nav>
 {{- with .Empty}}
 <div class="empty">
 {{- if .Count}}<h2>{{plural .Count (printf "%s case" $.Kind)}}, not run yet</h2><p class="muted">Health and runs appear here after the first run.</p>
@@ -572,12 +586,12 @@ const historyCSS = `
 body{margin:0 auto;max-width:900px;padding:24px 20px 60px;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 header{display:flex;justify-content:space-between;align-items:baseline;gap:18px}h1{font-size:16px;margin:0}
-.pages{display:flex;gap:18px;margin-right:auto;margin-left:28px}.pages a{color:var(--muted)}.pages a[aria-current]{color:var(--fg);font-weight:600}
+.pages{display:flex;gap:18px;margin-right:auto;margin-left:28px}.pages a{color:var(--muted)}header a[aria-current]{color:var(--fg);font-weight:600}
 .empty{margin-top:56px;max-width:560px}.empty h2{font-size:20px;margin:0 0 6px}.empty h3{font-size:13px;margin:18px 0 2px}.empty p{margin:0}.empty li{overflow-wrap:anywhere}.empty ul{margin:0;padding:0;list-style:none}
 .muted{color:var(--muted)}.small{font-size:12px}.worse{color:var(--bad)}.better{color:var(--ok)}.warn{color:var(--warn)}
 .top{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-top:28px;min-height:76px}
 .big{font-size:44px;font-weight:650;line-height:1;letter-spacing:-.02em}.top .line{margin-top:8px}
-.tabs{display:flex;gap:18px}.tabs a{color:var(--muted);padding:2px 0;border-bottom:2px solid transparent}
+.tabs{display:flex;gap:18px}.kinds{margin-top:24px}.tabs a{color:var(--muted);padding:2px 0;border-bottom:2px solid transparent}
 .tabs a:hover{text-decoration:none;color:var(--fg)}.tabs a[aria-current]{color:var(--fg);font-weight:600;border-color:var(--fg)}
 #chart{display:grid;gap:28px;margin-top:14px}#chart.two{grid-template-columns:1fr 1fr}#chart .note{grid-column:1/-1;margin-top:-6px}
 #chart .p{font-size:12px;color:var(--muted);margin:10px 0 0}#chart h2+.p{margin-top:0}

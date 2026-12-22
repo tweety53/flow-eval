@@ -112,7 +112,7 @@ func TestPages_ShowTheJudge(t *testing.T) {
 		{"/runs/gone", []string{"Found none Missed D9 False positives none"}, nil},
 		{"/runs/clean", []string{"Found no defects to find Missed none"}, nil},
 		{"/runs/impl", []string{"$0.5000 approx PAYG Tokens", "all green"}, []string{"udge"}},
-		{"/", []string{"$0.50 total judge $0.25", "$0.50 total judge not recorded"}, nil},
+		{"/history", []string{"$0.50 total judge $0.25", "$0.50 total judge not recorded"}, nil},
 		{"/runs/failed", []string{"Judge Cost not recorded opus high", "· $0.5000 · judge not recorded ·", "why it failed"}, []string{"$0.0000", "Judge verdict"}},
 		{"/runs/unreadable", []string{"kept summary"}, []string{"Judge verdict"}},
 		{"/diff?base=first&cand=new", []string{

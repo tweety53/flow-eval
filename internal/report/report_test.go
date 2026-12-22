@@ -45,7 +45,7 @@ func TestReportFormattingAndWebHandler(t *testing.T) {
 		path string
 		want string
 	}{
-		{"/", "22 Dec 10:01"},
+		{"/history", "22 Dec 10:01"},
 		{"/runs/r2", "all green"},
 		{"/diff?base=r1&cand=r2", "improved"},
 		{"/api/runs", `"r2"`},

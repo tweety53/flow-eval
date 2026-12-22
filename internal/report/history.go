@@ -66,6 +66,7 @@ type cell struct {
 	cost       float64    // all trials
 	infra      int        // trials lost to an infra error, which are not scored
 	infraCost  float64    // what those cost
+	unpriced   bool       // a scored trial has no recorded price
 	judge      store.Cost // what the judge of those trials cost
 	trials     int
 	totals     trace.Totals // all trials
@@ -213,6 +214,7 @@ func newCell(r store.Run, trials []store.Trial) *cell {
 			continue
 		}
 		scored++
+		c.unpriced = c.unpriced || t.CostUSD == 0
 		c.score += t.Score
 		c.sec += float64(t.WallMS) / 1000
 		if t.Passed {
