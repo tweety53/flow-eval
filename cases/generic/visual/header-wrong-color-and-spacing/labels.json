@@ -2,7 +2,7 @@
   "verdict": "mismatch",
   "defects": [
     {
-      "summary": "Top header bar has a filled dark-grey background instead of the light page background."
+      "summary": "Top header bar has a filled grey background instead of the light page background."
     },
     {
       "summary": "Primary button is shifted down."
