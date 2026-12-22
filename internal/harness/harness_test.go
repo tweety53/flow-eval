@@ -26,7 +26,7 @@ func TestNewHarness(t *testing.T) {
 
 func TestParseClaudeJSON(t *testing.T) {
 	raw := []byte(`{"result":"ok","is_error":false,"total_cost_usd":0.012,"usage":{"input_tokens":100,"output_tokens":40,"cache_read_input_tokens":50}}`)
-	resp, err := parseClaudeJSON(raw)
+	resp, err := parseClaudeJSON("sonnet", raw)
 	if err != nil {
 		t.Fatalf("parseClaudeJSON: %v", err)
 	}
@@ -36,15 +36,15 @@ func TestParseClaudeJSON(t *testing.T) {
 }
 
 func TestParseAgyJSON(t *testing.T) {
-	raw := []byte(`{"conversation_id":"abc","status":"SUCCESS","response":"OK\n","usage":{"input_tokens":200,"output_tokens":21,"thinking_tokens":19,"cache_read_tokens":50}}`)
-	resp, err := parseAgyJSON(raw)
+	raw := []byte(`{"conversation_id":"abc","status":"SUCCESS","response":"OK\n","usage":{"input_tokens":20000,"output_tokens":200,"thinking_tokens":100,"cache_read_tokens":5000}}`)
+	resp, err := parseAgyJSON("gemini-4-neon-low", raw)
 	if err != nil {
 		t.Fatalf("parseAgyJSON: %v", err)
 	}
-	if resp.Text != "OK\n" || resp.InputTokens != 250 || resp.OutputTokens != 40 {
+	if resp.Text != "OK\n" || resp.InputTokens != 25000 || resp.OutputTokens != 300 || resp.CostUSD <= 0 {
 		t.Fatalf("unexpected response: %+v", resp)
 	}
-	if _, err := parseAgyJSON([]byte(`{"status":"ERROR","error":"quota exceeded"}`)); err == nil {
+	if _, err := parseAgyJSON("gemini-4-neon-low", []byte(`{"status":"ERROR","error":"quota exceeded"}`)); err == nil {
 		t.Fatal("expected error for non-SUCCESS status")
 	}
 }

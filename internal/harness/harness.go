@@ -71,10 +71,10 @@ func (Claude) Run(ctx context.Context, req Request) (Response, error) {
 	if err := cmd.Run(); err != nil {
 		return Response{}, fmt.Errorf("claude: %w: %s", err, cliErrDetail(stderr.String(), stdout.String()))
 	}
-	return parseClaudeJSON(stdout.Bytes())
+	return parseClaudeJSON(req.Model, stdout.Bytes())
 }
 
-func parseClaudeJSON(data []byte) (Response, error) {
+func parseClaudeJSON(model string, data []byte) (Response, error) {
 	var msg struct {
 		Result       string  `json:"result"`
 		IsError      bool    `json:"is_error"`
@@ -92,9 +92,13 @@ func parseClaudeJSON(data []byte) (Response, error) {
 	if msg.IsError {
 		return Response{}, fmt.Errorf("claude returned error: %s", strings.TrimSpace(msg.Result))
 	}
+	cost := msg.TotalCostUSD
+	if cost == 0 {
+		cost = EstimateCost(model, msg.Usage.InputTokens+msg.Usage.CacheCreationInputTokens, msg.Usage.CacheReadInputTokens, msg.Usage.OutputTokens)
+	}
 	return Response{
 		Text:         msg.Result,
-		CostUSD:      msg.TotalCostUSD,
+		CostUSD:      cost,
 		InputTokens:  msg.Usage.InputTokens + msg.Usage.CacheReadInputTokens + msg.Usage.CacheCreationInputTokens,
 		OutputTokens: msg.Usage.OutputTokens,
 	}, nil
@@ -129,7 +133,7 @@ func (Agy) Run(ctx context.Context, req Request) (Response, error) {
 	if err := cmd.Run(); err != nil {
 		return Response{}, fmt.Errorf("agy: %w: %s", err, cliErrDetail(stderr.String(), stdout.String()))
 	}
-	return parseAgyJSON(stdout.Bytes())
+	return parseAgyJSON(req.Model, stdout.Bytes())
 }
 
 func cliErrDetail(stderr, stdout string) string {
@@ -143,11 +147,12 @@ func cliErrDetail(stderr, stdout string) string {
 	return s
 }
 
-func parseAgyJSON(data []byte) (Response, error) {
+func parseAgyJSON(model string, data []byte) (Response, error) {
 	var msg struct {
-		Status   string `json:"status"`
-		Response string `json:"response"`
-		Error    string `json:"error"`
+		Status   string  `json:"status"`
+		Response string  `json:"response"`
+		Error    string  `json:"error"`
+		CostUSD  float64 `json:"cost_usd"`
 		Usage    struct {
 			InputTokens     int64 `json:"input_tokens"`
 			OutputTokens    int64 `json:"output_tokens"`
@@ -165,9 +170,15 @@ func parseAgyJSON(data []byte) (Response, error) {
 		}
 		return Response{}, fmt.Errorf("agy status %s: %s", msg.Status, detail)
 	}
+	outTok := msg.Usage.OutputTokens + msg.Usage.ThinkingTokens
+	cost := msg.CostUSD
+	if cost == 0 {
+		cost = EstimateCost(model, msg.Usage.InputTokens, msg.Usage.CacheReadTokens, outTok)
+	}
 	return Response{
 		Text:         msg.Response,
+		CostUSD:      cost,
 		InputTokens:  msg.Usage.InputTokens + msg.Usage.CacheReadTokens,
-		OutputTokens: msg.Usage.OutputTokens + msg.Usage.ThinkingTokens,
+		OutputTokens: outTok,
 	}, nil
 }

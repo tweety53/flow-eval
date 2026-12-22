@@ -181,6 +181,7 @@ type CaseDiff struct {
 	CostDeltaUSD  float64 `json:"cost_delta_usd"`
 	BaseAvgWallMS int64   `json:"base_avg_wall_ms"`
 	CandAvgWallMS int64   `json:"cand_avg_wall_ms"`
+	WallMSDelta   int64   `json:"wall_ms_delta"`
 	BaseSummary   string  `json:"base_summary,omitempty"`
 	CandSummary   string  `json:"cand_summary,omitempty"`
 	BaseTrials    []Trial `json:"base_trials,omitempty"`
@@ -510,6 +511,7 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 			CostDeltaUSD:  cc.TotalCostUSD - bc.TotalCostUSD,
 			BaseAvgWallMS: bc.AvgWallMS,
 			CandAvgWallMS: cc.AvgWallMS,
+			WallMSDelta:   cc.AvgWallMS - bc.AvgWallMS,
 			BaseSummary:   bc.Summary,
 			CandSummary:   cc.Summary,
 			BaseTrials:    baseTrials[id],
