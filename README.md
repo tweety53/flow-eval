@@ -38,9 +38,9 @@ go build -o flow-eval ./cmd/flow-eval
 
 | Command | Purpose |
 |---|---|
-| `run` | Execute the cases of `--cases-kind generic\|prod\|all` (default `generic`) against `--harness claude\|agy` and store results + runtime prompt snapshots in SQLite. One command is one launch: it records every suite, first without flow (the basic prompts) and then with flow (`review-primary`, `implementer`, `visual-verify`). `--role impl\|review\|visual` narrows it to one suite, `--cases` to some cases, `--flow` to the flow side, and `--flow=false` to the basic side. `--flow-role <name>` (`implementer`, `review-primary`, `review-test-proof` or `visual-verify`) and `--prompt <path>` run one side of the suite named by `--role`. `/flow` prompts are captured live from `--agents ../agents` at run time and saved verbatim. A cancelled launch keeps what it scored and is marked interrupted. |
-| `list` | List recorded runs with case kind, pass rate, mean score, total cost, average wall time, and baseline badge. Supports `--cases-kind`, `--role` and `--json`. |
-| `show <run-id>` | Print structured run summary and per-case results. Supports `--json`. |
+| `run` | Execute the cases of `--cases-kind generic\|prod\|all` (default `generic`) against `--harness claude\|agy` and store results + runtime prompt snapshots in SQLite. One command is one launch: it records every suite, first without flow (the basic prompts) and then with flow (`review-primary`, `implementer`, `visual-verify`). `--role impl\|review\|visual` narrows it to one suite, `--cases` to some cases, `--flow` to the flow side, and `--flow=false` to the basic side. `--flow-role <name>` (`implementer`, `review-primary`, `review-test-proof` or `visual-verify`) and `--prompt <path>` run one side of the suite named by `--role`. `/flow` prompts are captured live from `--agents ../agents` at run time and saved verbatim. Review cases are graded by a judge model (`--judge-harness`, `--judge-model`, `--judge-effort`; default `claude`, `sonnet`, `low`), stored with the run. A cancelled launch keeps what it scored and is marked interrupted. |
+| `list` | List recorded runs with case kind, pass rate, mean score, model cost, judge cost, average wall time, and baseline badge. Supports `--cases-kind`, `--role` and `--json`. |
+| `show <run-id>` | Print structured run summary, the judge and its cost, and per-case results. Supports `--json`. |
 | `diff [<base>] <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Refuses runs of different roles or case kinds. Exits `0` (same/improved), `1` (regressed), or `2` (error, no shared or no scored cases, or `--strict` case mismatch). |
 | `baseline set <run-id>` | Mark a run as the baseline for its case kind and role. |
 | `delete <run-id>` | Delete a run and its trials from SQLite. |
@@ -53,9 +53,20 @@ The Generic and Prod pages show the same thing for their own cases, and are neve
 
 - **Health**: the share of cases passing, by each case's latest scored result per model and flow side. A partial run updates only the cases it ran. With `-k` above 1 a case passes when more than half of its scored trials pass. A model drops out when it has not run in the 30 days before the latest counted run, and a deleted case no longer counts.
 - **Chart**: health after each run, in total or per suite and model.
-- **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Inside an expanded run, each suite has an **Open run** link per side to that run's page (`/runs/{id}`: cases, trials, output, patch and log), which links back. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
+- **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Inside an expanded run, each suite has an **Open run** link per side to that run's page (`/runs/{id}`: cases, trials, the judge's verdict, output, patch and log), which links back. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
 
 A page shows the latest 200 launches. Runs recorded before launches existed are generic; those of different suites with the same harness, model, effort and flow side that started within 10 minutes are shown as one launch.
+
+### Judge
+
+Only review cases use a judge. Its verdict, model, effort and price are kept with the run:
+
+- **Prices**: a cost is the model's own. The judge's is shown beside it, on the history rows, the run page, `list` and `show`.
+- **Failed judge calls**: a judge call that fails without reporting its price is "not recorded", never $0; a total with one shows the known part.
+- **Verdict**: on the run page, each graded review trial lists the defects the review found and missed, its false positives, and the judge's summary. Defects are described from the case's current `labels.json`; one no longer there shows only its id.
+- **Older runs**: runs recorded before the two prices were kept apart hold only their sum, marked "incl. judge", with the judge's price and model "not recorded". Comparing one with any run compares both with the judge's price included, and says "incl. judge". Every other price change is the model's alone.
+
+In `--json` and the API, `cost_usd` and `total_cost_usd` are the model's cost and `judge_cost_usd` the judge's. `cost_includes_judge: true` marks an older sum; `judge_cost_usd` is then absent. `judge_cost_unknown: true` marks a failed judge call without a price; `judge_cost_usd` then holds only the known part.
 
 ## Cases
 

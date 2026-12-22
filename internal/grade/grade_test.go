@@ -18,6 +18,8 @@ func (f fakeJudge) GradeReview(context.Context, string, cases.ReviewLabels, stri
 	return f.out, f.cost, nil
 }
 
+func (fakeJudge) Identity() JudgeIdentity { return JudgeIdentity{} }
+
 func TestGradeReviewScoring(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "diff.patch"), []byte("diff --git a/x.go b/x.go\n"), 0o644)

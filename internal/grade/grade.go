@@ -19,18 +19,27 @@ import (
 
 // Result is the structured grade for one trial.
 type Result struct {
-	Passed      bool
-	Score       float64
-	Summary     string
-	DetailsJSON string
-	DiffPatch   string
-	VerifyLog   string
-	JudgeCost   float64
+	Passed           bool
+	Score            float64
+	Summary          string
+	DetailsJSON      string
+	DiffPatch        string
+	VerifyLog        string
+	JudgeCost        float64
+	JudgeCostUnknown bool // the judge call failed without reporting its price
 }
 
 // Judge evaluates review reports with a single structured JSON call.
 type Judge interface {
 	GradeReview(ctx context.Context, diff string, labels cases.ReviewLabels, report string) (ReviewJudgeOutput, float64, error)
+	Identity() JudgeIdentity
+}
+
+// JudgeIdentity names what a judge runs on.
+type JudgeIdentity struct {
+	Harness string
+	Model   string
+	Effort  string
 }
 
 // ReviewJudgeOutput is the structured JSON returned by the review judge.
@@ -46,6 +55,11 @@ type HarnessJudge struct {
 	Harness harness.Harness
 	Model   string
 	Effort  string
+}
+
+// Identity implements Judge.
+func (j HarnessJudge) Identity() JudgeIdentity {
+	return JudgeIdentity{Harness: j.Harness.Name(), Model: j.Model, Effort: j.Effort}
 }
 
 func (j HarnessJudge) GradeReview(ctx context.Context, diff string, labels cases.ReviewLabels, report string) (ReviewJudgeOutput, float64, error) {
@@ -163,7 +177,7 @@ func GradeReview(ctx context.Context, c cases.Case, report string, judge Judge) 
 	}
 	out, cost, err := judge.GradeReview(ctx, string(diffBytes), labels, report)
 	if err != nil {
-		return Result{JudgeCost: cost}, err
+		return Result{JudgeCost: cost, JudgeCostUnknown: cost == 0}, err
 	}
 	// Deduplicate and validate matched IDs against expected labels so duplicates or
 	// hallucinated IDs cannot inflate score above 100 or cause false passes.

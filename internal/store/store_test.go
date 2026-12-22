@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -381,6 +382,187 @@ func TestOpen_MigratesOldRunsToGenericLaunches(t *testing.T) {
 		}
 		if err := st.Close(); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// _oldTrials is the trials layout, with rows, from before the judge's price was kept apart.
+const _oldTrials = `
+CREATE TABLE trials (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+	case_id TEXT NOT NULL, trial_num INTEGER NOT NULL, passed INTEGER NOT NULL, score REAL NOT NULL, cost_usd REAL NOT NULL,
+	wall_ms INTEGER NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, infra_error INTEGER NOT NULL,
+	error TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', details_json TEXT NOT NULL DEFAULT '',
+	output TEXT NOT NULL DEFAULT '', diff_patch TEXT NOT NULL DEFAULT '', verify_log TEXT NOT NULL DEFAULT '',
+	UNIQUE(run_id, case_id, trial_num));
+INSERT INTO trials (run_id, case_id, trial_num, passed, score, cost_usd, wall_ms, input_tokens, output_tokens, infra_error, error) VALUES
+	('neon-review', 'graded', 1, 1, 100, 0.5, 1, 1, 1, 0, ''),
+	('neon-review', 'judge-failed', 1, 0, 0, 0.5, 1, 1, 1, 1, 'grade: parse judge json'),
+	('neon-review', 'model-failed', 1, 0, 0, 0.5, 1, 1, 1, 1, 'claude: exit status 1'),
+	('neon-impl', 'impl', 1, 1, 100, 0.5, 1, 1, 1, 0, '');`
+
+func TestOpen_MarksOldReviewCostsAsHoldingTheJudges(t *testing.T) {
+	path := writeOldDB(t)
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(_oldTrials); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second open must change nothing
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, id := range []string{"neon-review", "neon-impl"} {
+			d, err := st.GetRun(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tr := range d.Trials {
+				got[tr.CaseID] = tr.CostIncludesJudge
+				if tr.CostUSD != 0.5 {
+					t.Errorf("%s: cost = %v, want it untouched", tr.CaseID, tr.CostUSD)
+				}
+			}
+			if want := id == "neon-review"; d.Summary.CostIncludesJudge != want {
+				t.Errorf("%s: total includes the judge = %v, want %v", id, d.Summary.CostIncludesJudge, want)
+			}
+		}
+		want := map[string]bool{"graded": true, "judge-failed": true, "model-failed": false, "impl": false}
+		if !maps.Equal(got, want) {
+			t.Errorf("costs including the judge = %v, want %v", got, want)
+		}
+		// A run recorded after the migration keeps the two apart, whatever the next Open does.
+		if err := st.RecordTrial(t.Context(), Trial{RunID: "carbon-review", CaseID: "new", TrialNum: 1, CostUSD: 0.3, JudgeCostUSD: 0.1}); err != nil {
+			t.Fatal(err)
+		}
+		if d, err := st.GetRun(t.Context(), "carbon-review"); err != nil || d.Summary.CostIncludesJudge || d.Summary.JudgeCostUSD != 0.1 {
+			t.Errorf("new review = %+v, %v, want a judge's cost of 0.1", d.Summary.Cost, err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDiffRuns_ComparesCostsOnTheSameFooting(t *testing.T) {
+	st := openTemp(t)
+	seedRuns(t, st, []Run{{ID: "old", Role: "review"}, {ID: "new", Role: "review"}, {ID: "newer", Role: "review"}}, "c", "c", "c")
+	for _, tr := range []Trial{
+		{RunID: "old", CostUSD: 0.75, CostIncludesJudge: true},
+		{RunID: "new", CostUSD: 0.5, JudgeCostUSD: 0.5},
+		{RunID: "newer", CostUSD: 0.25, JudgeCostUSD: 2},
+	} {
+		tr.CaseID, tr.TrialNum, tr.Passed, tr.Score = "c", 1, true, 100
+		if err := st.RecordTrial(t.Context(), tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, base, cand string
+		delta            float64
+		withJudge        bool
+	}{
+		{"both apart", "new", "newer", -0.25, false},
+		{"base holds the judge's", "old", "new", 0.25, true},
+		{"candidate holds the judge's", "new", "old", -0.25, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := st.DiffRuns(t.Context(), tc.base, tc.cand, DefaultDiffMargin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.CostDeltaUSD != tc.delta || d.CostIncludesJudge != tc.withJudge {
+				t.Errorf("run delta = %v, with judge %v, want %v, %v", d.CostDeltaUSD, d.CostIncludesJudge, tc.delta, tc.withJudge)
+			}
+			c := d.Cases[0]
+			if c.CostDeltaUSD != tc.delta || c.CandCostUSD-c.BaseCostUSD != tc.delta || c.CostIncludesJudge != tc.withJudge {
+				t.Errorf("case = %+v, want a delta of %v, with judge %v", c, tc.delta, tc.withJudge)
+			}
+		})
+	}
+}
+
+func TestOpen_MigratesAVersion1Database(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "eval.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRuns(t, st, []Run{{ID: "r", Role: "review"}, {ID: "i", Role: "impl"}}, "c", "c")
+	if _, err := st.db.Exec(`
+		ALTER TABLE runs DROP COLUMN judge_harness; ALTER TABLE runs DROP COLUMN judge_model; ALTER TABLE runs DROP COLUMN judge_effort;
+		ALTER TABLE trials DROP COLUMN judge_cost_usd; ALTER TABLE trials DROP COLUMN cost_includes_judge;
+		ALTER TABLE trials DROP COLUMN judge_cost_unknown;
+		PRAGMA user_version = 1;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for id, want := range map[string]bool{"r": true, "i": false} {
+		d, err := st.GetRun(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Summary.CostIncludesJudge != want {
+			t.Errorf("run %s: cost includes the judge = %v, want %v", id, d.Summary.CostIncludesJudge, want)
+		}
+	}
+}
+
+func TestGetRun_SumsJudgeCostsOverTrials(t *testing.T) {
+	st := openTemp(t)
+	seedRuns(t, st, []Run{{ID: "r", Role: "review"}}, "c")
+	for i, c := range []Cost{{JudgeCostUSD: 0.25, CostIncludesJudge: true}, {JudgeCostUnknown: true}, {JudgeCostUSD: 0.5}} {
+		if err := st.RecordTrial(t.Context(), Trial{RunID: "r", CaseID: "c", TrialNum: i + 1, Cost: c}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := st.GetRun(t.Context(), "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Cost{JudgeCostUSD: 0.75, CostIncludesJudge: true, JudgeCostUnknown: true}
+	if d.Summary.Cost != want || d.Cases[0].Cost != want {
+		t.Errorf("run = %+v, case = %+v, want %+v", d.Summary.Cost, d.Cases[0].Cost, want)
+	}
+}
+
+func TestDiffRuns_SumsTheJudgeOverEverySharedCase(t *testing.T) {
+	st := openTemp(t)
+	seedRuns(t, st, []Run{{ID: "old", Role: "review"}, {ID: "new", Role: "review"}}, "a", "a")
+	for _, id := range []string{"a", "b"} {
+		for _, tr := range []Trial{
+			{RunID: "old", CostUSD: 1, CostIncludesJudge: true},
+			{RunID: "new", CostUSD: 1, JudgeCostUSD: 0.5},
+		} {
+			tr.CaseID, tr.TrialNum, tr.Passed, tr.Score = id, 1, true, 100
+			if err := st.RecordTrial(t.Context(), tr); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		base, cand string
+		want       float64
+	}{{"old", "new", 1}, {"new", "old", -1}} {
+		d, err := st.DiffRuns(t.Context(), tc.base, tc.cand, DefaultDiffMargin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.CostDeltaUSD != tc.want || !d.CostIncludesJudge {
+			t.Errorf("%s to %s: delta = %v, with judge %v, want %v with it", tc.base, tc.cand, d.CostDeltaUSD, d.CostIncludesJudge, tc.want)
 		}
 	}
 }

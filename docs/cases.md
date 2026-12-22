@@ -30,6 +30,9 @@ cases/<kind>/review/<id>/
 
 Use `"defects": []` for clean-diff control cases to measure false-positive rate.
 
+A judge model compares the review with these labels. The run page shows each defect's `id`, `summary`, `file`, `line` and `severity`
+as found or missed, so write `summary` to be read on its own.
+
 ## `visual` case
 
 ```text

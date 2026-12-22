@@ -134,6 +134,10 @@ func prepare(cfg Config, launchID string, started time.Time, n int) (*prepared, 
 	for _, c := range cfg.Cases {
 		requested = append(requested, c.ID)
 	}
+	var judge grade.JudgeIdentity
+	if cfg.Role == "review" && cfg.Judge != nil {
+		judge = cfg.Judge.Identity()
+	}
 	return &prepared{cfg: cfg, tmpl: tmpl, run: store.Run{
 		ID:             fmt.Sprintf("%s-%s-%s-%s-%s%d", stamp, cfg.Role, sanitize(cfg.Model), sanitize(cfg.Effort), suffix, n),
 		Role:           cfg.Role,
@@ -151,6 +155,9 @@ func prepare(cfg Config, launchID string, started time.Time, n int) (*prepared, 
 		LaunchID:       launchID,
 		RequestedCases: requested,
 		SuiteCases:     cfg.SuiteCases,
+		JudgeHarness:   judge.Harness,
+		JudgeModel:     judge.Model,
+		JudgeEffort:    judge.Effort,
 	}}, nil
 }
 
@@ -269,7 +276,7 @@ func runTrial(ctx context.Context, cfg Config, tmpl *template.Template, runID st
 	default:
 		err = fmt.Errorf("unsupported role %q", c.Role)
 	}
-	t.CostUSD += g.JudgeCost
+	t.JudgeCostUSD, t.JudgeCostUnknown = g.JudgeCost, g.JudgeCostUnknown
 	if err != nil {
 		t.InfraError = true
 		t.Error = "grade: " + err.Error()

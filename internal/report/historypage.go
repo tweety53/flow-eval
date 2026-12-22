@@ -83,6 +83,7 @@ type laneView struct {
 	Text                    string // shown when nothing got worse, better, or stayed unscored
 	Seconds                 string // average per scored case
 	Price                   string
+	Judge                   string // the judge's price, or a note that Price holds it
 	Drift                   string
 }
 
@@ -93,6 +94,7 @@ type resultView struct {
 	Earlier     string
 	Seconds     string
 	Price       string
+	Judge       string // as in laneView
 	Drift       string
 	Why         string
 	RunID       string
@@ -337,6 +339,7 @@ func (l *launch) lane(suite string, side int) laneView {
 	var cells []*cell
 	first, same := 0, 0
 	var sec, cost float64
+	var judge store.Cost
 	for _, key := range l.keys(suite) {
 		c := l.cells[side][key]
 		if c == nil {
@@ -344,6 +347,7 @@ func (l *launch) lane(suite string, side int) laneView {
 		}
 		cells = append(cells, c)
 		cost += c.cost
+		judge.Add(c.judge)
 		if c.scored {
 			v.Scored++
 			sec += c.sec
@@ -381,6 +385,7 @@ func (l *launch) lane(suite string, side int) laneView {
 		v.Seconds = seconds(sec / float64(v.Scored))
 	}
 	v.Price = price(cost)
+	v.Judge = judgeLine(judge, "incl. judge, price "+_judgeUnknown)
 	v.Drift = drift(cells)
 	return v
 }
@@ -389,6 +394,7 @@ func newResult(c *cell, caseID string) *resultView {
 	v := &resultView{
 		Status: _statusNames[c.status], Score: fmt.Sprintf("%.0f", c.score), Pass: c.pass,
 		Seconds: seconds(c.sec), Price: price(c.cost), Drift: drift([]*cell{c}),
+		Judge: judgeLine(c.judge, "incl. judge"),
 		RunID: c.runID, CaseID: caseID,
 		Explainable: !c.pass || c.status == statusWorse,
 	}
@@ -403,23 +409,30 @@ func newResult(c *cell, caseID string) *resultView {
 }
 
 // drift names a time or price change of _driftPercent or more, over the cells that are scored and
-// have an earlier scored result. Price is compared per trial, so another -k is not a change.
+// have an earlier scored result. Price is compared per trial, so another -k is not a change, and
+// without the judge's unless one of the results recorded only their sum.
 func drift(cells []*cell) string {
 	var sec, secBefore, cost, costBefore float64
+	var judge, judgeBefore store.Cost
 	for _, c := range cells {
 		if !c.scored || c.prev == nil {
 			continue
 		}
 		sec += c.sec
 		secBefore += c.prev.sec
-		cost += c.costPerTrial()
-		costBefore += c.prev.costPerTrial()
+		usd, j := c.costPerTrial()
+		cost += usd
+		judge.Add(j)
+		usd, j = c.prev.costPerTrial()
+		costBefore += usd
+		judgeBefore.Add(j)
 	}
+	costBefore, cost, withJudge := store.ComparableCosts(costBefore, judgeBefore, cost, judge)
 	var out []string
 	for _, m := range []struct {
 		now, before float64
 		up, down    string
-	}{{sec, secBefore, "slower", "faster"}, {cost, costBefore, "costlier", "cheaper"}} {
+	}{{sec, secBefore, "slower", "faster"}, {cost, costBefore, "costlier" + inclJudge(withJudge), "cheaper" + inclJudge(withJudge)}} {
 		if m.before == 0 {
 			continue
 		}
@@ -436,7 +449,12 @@ func drift(cells []*cell) string {
 
 func seconds(v float64) string { return fmt.Sprintf("%.0f s", math.Round(v)) }
 
-func price(v float64) string { return fmt.Sprintf("$%.2f", v) }
+func price(v float64) string {
+	if v > 0 && v < 0.005 {
+		return "<$0.01"
+	}
+	return fmt.Sprintf("$%.2f", v)
+}
 
 var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
 	"home":   funcMap["home"],
@@ -449,7 +467,7 @@ var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
 {{- if .Unscored}} {{if or .Worse .Better}}&nbsp;{{end}}<span class="warn">{{.Unscored}} not scored</span>{{end}}{{end}}</div>
 {{- else}}<div class="muted">–</div>{{end}}{{end}}
 
-{{- define "spend"}}{{if .Ran}}<div class="small muted">{{if .Seconds}}avg {{.Seconds}} · {{end}}{{.Price}} total{{if .Drift}}<div class="drift">{{.Drift}}</div>{{end}}</div>
+{{- define "spend"}}{{if .Ran}}<div class="small muted">{{if .Seconds}}avg {{.Seconds}} · {{end}}{{.Price}} total{{with .Judge}}<div>{{.}}</div>{{end}}{{if .Drift}}<div class="drift">{{.Drift}}</div>{{end}}</div>
 {{- else}}<div class="muted">–</div>{{end}}{{end}}
 
 {{- define "change"}}{{.Was}} → <b{{if not .Pass}} class="f"{{end}}>{{.Score}}</b>{{end}}
@@ -462,6 +480,7 @@ var historyTmpl = template.Must(template.New("history").Funcs(template.FuncMap{
 {{- else if eq .Status "fail"}}<b class="f">{{.Score}}</b> <span class="worse">still failing</span>
 {{- else if eq .Status "firstfail"}}<b class="f">{{.Score}}</b> <span class="worse">failing</span>
 {{- else}}<span class="warn">not scored</span>{{end}}</span><span class="small">{{.Seconds}} · {{.Price}}</span>
+{{- with .Judge}}<div class="small judge">{{.}}</div>{{end}}
 {{- if .Drift}}<div class="small drift">{{.Drift}}</div>{{end}}
 {{- if .Explainable}}<div class="small">{{.Why}} <a href="/runs/{{.RunID}}#case-{{.CaseID}}">Open</a></div>{{end}}</div>
 {{- else}}<div class="h">not run</div>{{end}}{{end}}
@@ -547,8 +566,8 @@ summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .open{float:right;margin-left:8px}
 .num{font-weight:600;display:inline-block;min-width:46px}
 .in .g{padding:6px 8px}.in summary .n,.in .plain{padding-left:16px}.case .g{padding:5px 8px}.case .name{padding-left:48px;overflow-wrap:anywhere}
-.res{display:inline-block;min-width:108px}.drift{color:var(--fg);font-weight:600}.h .drift{margin-left:108px}.h{color:var(--muted)}.h b{color:var(--fg);font-weight:600}.h b.f{color:var(--bad)}
-@media(max-width:700px){.g{grid-template-columns:1fr 1fr}.g>:first-child{grid-column:1/-1}.cols>:first-child{display:none}#chart.two{grid-template-columns:1fr}}
+.res{display:inline-block;min-width:108px}.drift{color:var(--fg);font-weight:600}.h .drift,.h .judge{margin-left:108px}.h{color:var(--muted)}.h b{color:var(--fg);font-weight:600}.h b.f{color:var(--bad)}
+@media(max-width:700px){.g{grid-template-columns:1fr 1fr}.g>:first-child{grid-column:1/-1}.cols>:first-child{display:none}#chart.two{grid-template-columns:1fr}.h .drift,.h .judge{margin-left:0}}
 `
 
 const historyJS = `

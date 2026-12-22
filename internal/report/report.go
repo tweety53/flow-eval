@@ -3,6 +3,7 @@
 package report
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
@@ -30,7 +31,7 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tKIND\tROLE\tFLOW ROLE\tMODEL\tEFFORT\tPASS\tSCORE\tCOST\tTOKENS\tAVG WALL\tTAG")
+	fmt.Fprintln(tw, "ID\tKIND\tROLE\tFLOW ROLE\tMODEL\tEFFORT\tPASS\tSCORE\tCOST\tJUDGE COST\tTOKENS\tAVG WALL\tTAG")
 	for _, r := range runs {
 		tag := ""
 		if r.IsBaseline {
@@ -40,10 +41,10 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 		if fr == "" {
 			fr = "basic"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t$%.4f\t%s\t%.1fs\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t%s\t%s\t%s\t%.1fs\t%s\n",
 			r.ID, r.CaseKind, r.Role, fr, r.Model, r.Effort,
 			r.Passes, r.ValidTrials, r.PassRate*100,
-			r.MeanScore, r.TotalCostUSD, formatTokens(r.TotalTokens), float64(r.AvgWallMS)/1000, tag)
+			r.MeanScore, money(r.TotalCostUSD)+inclJudge(r.CostIncludesJudge), cmp.Or(judgeCost(r.Role, r.Cost), "-"), formatTokens(r.TotalTokens), float64(r.AvgWallMS)/1000, tag)
 	}
 	tw.Flush()
 }
@@ -67,12 +68,19 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 	if s.PromptName != "" {
 		fmt.Fprintf(w, "Prompt:   %s (%s)\n", s.PromptName, shortHash(s.PromptHash))
 	}
-	fmt.Fprintf(w, "Summary:  pass %d/%d (%.0f%%)  |  score %.1f  |  cost $%.4f  |  avg wall %.1fs  |  tokens %s (%s in / %s out)\n\n",
-		s.Passes, s.ValidTrials, s.PassRate*100, s.MeanScore, s.TotalCostUSD, float64(s.AvgWallMS)/1000,
+	if s.Role == _judgeRole {
+		name := judgeName(s.Run)
+		if s.JudgeHarness != "" {
+			name += " · " + s.JudgeHarness
+		}
+		fmt.Fprintf(w, "Judge:    %s  |  cost %s\n", name, judgeCost(s.Role, s.Cost))
+	}
+	fmt.Fprintf(w, "Summary:  pass %d/%d (%.0f%%)  |  score %.1f  |  cost %s  |  avg wall %.1fs  |  tokens %s (%s in / %s out)\n\n",
+		s.Passes, s.ValidTrials, s.PassRate*100, s.MeanScore, money(s.TotalCostUSD)+inclJudge(s.CostIncludesJudge), float64(s.AvgWallMS)/1000,
 		formatTokens(s.TotalTokens), formatTokens(s.TotalInputTokens), formatTokens(s.TotalOutputTokens))
 
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "STATUS\tCASE\tPASS\tSCORE\tCOST\tTOKENS\tAVG WALL\tNOTE")
+	fmt.Fprintln(tw, "STATUS\tCASE\tPASS\tSCORE\tCOST\tJUDGE COST\tTOKENS\tAVG WALL\tNOTE")
 	for _, c := range d.Cases {
 		icon := "✅"
 		if c.ValidTrials == 0 {
@@ -82,9 +90,9 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 		} else if c.Passes < c.ValidTrials {
 			icon = "🟡"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%.1f\t$%.4f\t%s\t%.1fs\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%.1f\t%s\t%s\t%s\t%.1fs\t%s\n",
 			icon, c.CaseID, c.Passes, c.ValidTrials, c.MeanScore,
-			c.TotalCostUSD, formatTokens(c.TotalTokens), float64(c.AvgWallMS)/1000, truncate(c.Summary, 72))
+			money(c.TotalCostUSD)+inclJudge(c.CostIncludesJudge), cmp.Or(judgeCost(s.Role, c.Cost), "-"), formatTokens(c.TotalTokens), float64(c.AvgWallMS)/1000, truncate(c.Summary, 72))
 	}
 	tw.Flush()
 }
@@ -108,7 +116,7 @@ func WriteRunDiff(w io.Writer, d store.RunDiff) {
 		fmt.Fprintf(w, "  Prompt: %s (%s) -> %s (%s)\n", d.Base.PromptName, shortHash(d.Base.PromptHash), d.Cand.PromptName, shortHash(d.Cand.PromptHash))
 	}
 	fmt.Fprintf(w, "  Delta: score %+.1f  |  pass %+.0f%%  |  cost %s  |  tokens %s  |  avg wall %+.1fs  (across %d shared cases)\n",
-		d.ScoreDelta, d.PassRateDelta*100, signedMoney(d.CostDeltaUSD), signedTokens(d.TokensDelta), float64(d.WallMSDelta)/1000, len(d.Cases))
+		d.ScoreDelta, d.PassRateDelta*100, signedMoney(d.CostDeltaUSD)+inclJudge(d.CostIncludesJudge), signedTokens(d.TokensDelta), float64(d.WallMSDelta)/1000, len(d.Cases))
 	if len(d.OnlyInBase) > 0 {
 		fmt.Fprintf(w, "  Only in base: %s\n", strings.Join(d.OnlyInBase, ", "))
 	}
@@ -131,7 +139,7 @@ func WriteRunDiff(w io.Writer, d store.RunDiff) {
 			icon, c.Status, c.CaseID,
 			c.BaseScore, c.BasePasses, c.BaseValid,
 			c.CandScore, c.CandPasses, c.CandValid,
-			c.ScoreDelta, signedTokens(c.TokensDelta), signedMoney(c.CostDeltaUSD))
+			c.ScoreDelta, signedTokens(c.TokensDelta), signedMoney(c.CostDeltaUSD)+inclJudge(c.CostIncludesJudge))
 	}
 	tw.Flush()
 

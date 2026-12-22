@@ -53,8 +53,9 @@ type cell struct {
 	scored     bool
 	pass       bool // more than half of the scored trials passed
 	score      float64
-	sec        float64 // average per trial
-	cost       float64 // all trials
+	sec        float64    // average per trial
+	cost       float64    // all trials
+	judge      store.Cost // what the judge of those trials cost
 	trials     int
 	why        string
 	status     cellStatus
@@ -62,7 +63,13 @@ type cell struct {
 	pastScores []string
 }
 
-func (c *cell) costPerTrial() float64 { return c.cost / float64(c.trials) }
+// costPerTrial returns the average price of a trial and of its judge.
+func (c *cell) costPerTrial() (float64, store.Cost) {
+	n := float64(c.trials)
+	judge := c.judge
+	judge.JudgeCostUSD /= n
+	return c.cost / n, judge
+}
 
 // launch is one row of the history: every run one `run` command recorded for one case kind.
 type launch struct {
@@ -184,6 +191,7 @@ func newCell(r store.Run, trials []store.Trial) *cell {
 	var worst *store.Trial // explains the result better than the trial that ran first
 	for i, t := range trials {
 		c.cost += t.CostUSD
+		c.judge.Add(t.Cost)
 		if t.InfraError {
 			continue
 		}

@@ -37,7 +37,10 @@ CREATE TABLE IF NOT EXISTS runs (
 	launch_id   TEXT NOT NULL DEFAULT '',
 	requested_cases TEXT NOT NULL DEFAULT '',
 	suite_cases INTEGER NOT NULL DEFAULT 0,
-	interrupted INTEGER NOT NULL DEFAULT 0
+	interrupted INTEGER NOT NULL DEFAULT 0,
+	judge_harness TEXT NOT NULL DEFAULT '',
+	judge_model   TEXT NOT NULL DEFAULT '',
+	judge_effort  TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS trials (
@@ -58,6 +61,9 @@ CREATE TABLE IF NOT EXISTS trials (
 	output        TEXT NOT NULL DEFAULT '',
 	diff_patch    TEXT NOT NULL DEFAULT '',
 	verify_log    TEXT NOT NULL DEFAULT '',
+	judge_cost_usd      REAL NOT NULL DEFAULT 0,
+	cost_includes_judge INTEGER NOT NULL DEFAULT 0,
+	judge_cost_unknown  INTEGER NOT NULL DEFAULT 0,
 	UNIQUE(run_id, case_id, trial_num)
 );
 
@@ -90,6 +96,7 @@ const runSummarySelect = `
 			r.id, r.role, r.flow_role, r.harness, r.model, r.effort, r.prompt_name, r.prompt_hash, r.prompt_text,
 			r.k, r.started_at, r.finished_at, r.notes,
 			r.case_kind, r.launch_id, r.requested_cases, r.suite_cases, r.interrupted,
+			r.judge_harness, r.judge_model, r.judge_effort,
 			CASE WHEN b.run_id IS NOT NULL THEN 1 ELSE 0 END AS is_baseline,
 			COUNT(DISTINCT t.case_id) AS cases_count,
 			COUNT(t.id) AS trials_total,
@@ -98,6 +105,9 @@ const runSummarySelect = `
 			COALESCE(SUM(CASE WHEN t.infra_error = 1 THEN 1 ELSE 0 END), 0) AS infra_errors,
 			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.score END), 0) AS mean_score,
 			COALESCE(SUM(t.cost_usd), 0) AS total_cost_usd,
+			COALESCE(SUM(t.judge_cost_usd), 0) AS judge_cost_usd,
+			COALESCE(MAX(t.cost_includes_judge), 0) AS cost_includes_judge,
+			COALESCE(MAX(t.judge_cost_unknown), 0) AS judge_cost_unknown,
 			COALESCE(AVG(CASE WHEN t.infra_error = 0 THEN t.wall_ms END), 0) AS avg_wall_ms,
 			COALESCE(SUM(t.input_tokens), 0) AS total_input_tokens,
 			COALESCE(SUM(t.output_tokens), 0) AS total_output_tokens,
@@ -133,6 +143,11 @@ type Run struct {
 	RequestedCases []string `json:"requested_cases,omitempty"` // empty on runs recorded before launches
 	SuiteCases     int      `json:"suite_cases,omitzero"`      // cases the suite held at launch; 0 when not recorded
 	Interrupted    bool     `json:"interrupted,omitzero"`
+
+	// The judge that graded a review run; empty on other roles and on runs recorded before it was stored.
+	JudgeHarness string `json:"judge_harness,omitempty"`
+	JudgeModel   string `json:"judge_model,omitempty"`
+	JudgeEffort  string `json:"judge_effort,omitempty"`
 }
 
 // Launch is the runs of one case kind that one `run` command recorded.
@@ -147,8 +162,36 @@ type LaunchRun struct {
 	Trials []Trial
 }
 
+// Cost is what the model under test and the judge cost. On trials recorded before the two were kept
+// apart, CostIncludesJudge is set: the model's cost then holds the judge's too, and JudgeCostUSD is
+// unknown rather than zero. JudgeCostUnknown is set when a judge call failed without reporting its
+// price; the model's cost does not hold it. A sum is marked when any of its trials is, and its
+// JudgeCostUSD then covers only the known prices.
+type Cost struct {
+	JudgeCostUSD      float64 `json:"judge_cost_usd,omitzero"`
+	CostIncludesJudge bool    `json:"cost_includes_judge,omitzero"`
+	JudgeCostUnknown  bool    `json:"judge_cost_unknown,omitzero"`
+}
+
+// Add adds o to c.
+func (c *Cost) Add(o Cost) {
+	c.JudgeCostUSD += o.JudgeCostUSD
+	c.CostIncludesJudge = c.CostIncludesJudge || o.CostIncludesJudge
+	c.JudgeCostUnknown = c.JudgeCostUnknown || o.JudgeCostUnknown
+}
+
+// ComparableCosts returns the two sides' costs on the same footing: the model's alone, or with the
+// judge's added, and withJudge set, when either side recorded only the sum.
+func ComparableCosts(baseUSD float64, base Cost, candUSD float64, cand Cost) (b, c float64, withJudge bool) {
+	if !base.CostIncludesJudge && !cand.CostIncludesJudge {
+		return baseUSD, candUSD, false
+	}
+	return baseUSD + base.JudgeCostUSD, candUSD + cand.JudgeCostUSD, true
+}
+
 // Trial is one recorded execution of a case within a run.
 type Trial struct {
+	Cost
 	RunID        string  `json:"run_id"`
 	CaseID       string  `json:"case_id"`
 	TrialNum     int     `json:"trial_num"`
@@ -170,6 +213,7 @@ type Trial struct {
 // RunSummary aggregates a run's trials for list views and diff headers.
 type RunSummary struct {
 	Run
+	Cost
 	IsBaseline        bool    `json:"is_baseline"`
 	CasesCount        int     `json:"cases_count"`
 	TrialsTotal       int     `json:"trials_total"`
@@ -187,6 +231,7 @@ type RunSummary struct {
 
 // CaseSummary aggregates one case's trials inside a run.
 type CaseSummary struct {
+	Cost
 	CaseID       string  `json:"case_id"`
 	TrialsTotal  int     `json:"trials_total"`
 	ValidTrials  int     `json:"valid_trials"`
@@ -209,46 +254,50 @@ type RunDetail struct {
 	Trials  []Trial       `json:"trials"`
 }
 
-// CaseDiff compares one case between a baseline run and a candidate run.
+// CaseDiff compares one case between a baseline run and a candidate run. Its costs are the model's
+// alone, or, when CostIncludesJudge is set, the model's and judge's together on both sides, because
+// one side recorded only that sum.
 type CaseDiff struct {
-	CaseID        string  `json:"case_id"`
-	Status        string  `json:"status"` // "improved", "regressed", "same"
-	BaseScore     float64 `json:"base_score"`
-	CandScore     float64 `json:"cand_score"`
-	ScoreDelta    float64 `json:"score_delta"`
-	BasePasses    int     `json:"base_passes"`
-	BaseValid     int     `json:"base_valid"`
-	CandPasses    int     `json:"cand_passes"`
-	CandValid     int     `json:"cand_valid"`
-	BaseCostUSD   float64 `json:"base_cost_usd"`
-	CandCostUSD   float64 `json:"cand_cost_usd"`
-	CostDeltaUSD  float64 `json:"cost_delta_usd"`
-	BaseAvgWallMS int64   `json:"base_avg_wall_ms"`
-	CandAvgWallMS int64   `json:"cand_avg_wall_ms"`
-	WallMSDelta   int64   `json:"wall_ms_delta"`
-	BaseTokens    int64   `json:"base_tokens"`
-	CandTokens    int64   `json:"cand_tokens"`
-	TokensDelta   int64   `json:"tokens_delta"`
-	BaseSummary   string  `json:"base_summary,omitempty"`
-	CandSummary   string  `json:"cand_summary,omitempty"`
-	BaseTrials    []Trial `json:"base_trials,omitempty"`
-	CandTrials    []Trial `json:"cand_trials,omitempty"`
+	CaseID            string  `json:"case_id"`
+	Status            string  `json:"status"` // "improved", "regressed", "same"
+	BaseScore         float64 `json:"base_score"`
+	CandScore         float64 `json:"cand_score"`
+	ScoreDelta        float64 `json:"score_delta"`
+	BasePasses        int     `json:"base_passes"`
+	BaseValid         int     `json:"base_valid"`
+	CandPasses        int     `json:"cand_passes"`
+	CandValid         int     `json:"cand_valid"`
+	BaseCostUSD       float64 `json:"base_cost_usd"`
+	CandCostUSD       float64 `json:"cand_cost_usd"`
+	CostDeltaUSD      float64 `json:"cost_delta_usd"`
+	CostIncludesJudge bool    `json:"cost_includes_judge,omitzero"`
+	BaseAvgWallMS     int64   `json:"base_avg_wall_ms"`
+	CandAvgWallMS     int64   `json:"cand_avg_wall_ms"`
+	WallMSDelta       int64   `json:"wall_ms_delta"`
+	BaseTokens        int64   `json:"base_tokens"`
+	CandTokens        int64   `json:"cand_tokens"`
+	TokensDelta       int64   `json:"tokens_delta"`
+	BaseSummary       string  `json:"base_summary,omitempty"`
+	CandSummary       string  `json:"cand_summary,omitempty"`
+	BaseTrials        []Trial `json:"base_trials,omitempty"`
+	CandTrials        []Trial `json:"cand_trials,omitempty"`
 }
 
 // RunDiff compares two runs side by side across their overlapping cases.
 type RunDiff struct {
-	Base          RunSummary `json:"base"`
-	Cand          RunSummary `json:"cand"`
-	Margin        float64    `json:"margin"`
-	Verdict       string     `json:"verdict"` // "improved", "regressed", "same", or a Verdict constant
-	ScoreDelta    float64    `json:"score_delta"`
-	PassRateDelta float64    `json:"pass_rate_delta"`
-	CostDeltaUSD  float64    `json:"cost_delta_usd"`
-	WallMSDelta   int64      `json:"wall_ms_delta"`
-	TokensDelta   int64      `json:"tokens_delta"`
-	Cases         []CaseDiff `json:"cases"`
-	OnlyInBase    []string   `json:"only_in_base,omitempty"`
-	OnlyInCand    []string   `json:"only_in_cand,omitempty"`
+	Base              RunSummary `json:"base"`
+	Cand              RunSummary `json:"cand"`
+	Margin            float64    `json:"margin"`
+	Verdict           string     `json:"verdict"` // "improved", "regressed", "same", or a Verdict constant
+	ScoreDelta        float64    `json:"score_delta"`
+	PassRateDelta     float64    `json:"pass_rate_delta"`
+	CostDeltaUSD      float64    `json:"cost_delta_usd"`
+	CostIncludesJudge bool       `json:"cost_includes_judge,omitzero"` // CostDeltaUSD covers the judge, as in CaseDiff
+	WallMSDelta       int64      `json:"wall_ms_delta"`
+	TokensDelta       int64      `json:"tokens_delta"`
+	Cases             []CaseDiff `json:"cases"`
+	OnlyInBase        []string   `json:"only_in_base,omitempty"`
+	OnlyInCand        []string   `json:"only_in_cand,omitempty"`
 }
 
 // Open opens (or creates) the SQLite database at path and applies migrations.
@@ -286,7 +335,7 @@ func Open(path string) (*Store, error) {
 }
 
 // _schemaVersion is the user_version of a database migrate has nothing to do for.
-const _schemaVersion = 1
+const _schemaVersion = 2
 
 // migrate brings a database written by an earlier version to the current schema, in one transaction.
 // PRAGMA user_version tells whether that is done, so an up-to-date database is only read.
@@ -315,6 +364,9 @@ func migrate(db *sql.DB) error {
 		{"requested_cases", `TEXT NOT NULL DEFAULT ''`},
 		{"suite_cases", `INTEGER NOT NULL DEFAULT 0`},
 		{"interrupted", `INTEGER NOT NULL DEFAULT 0`},
+		{"judge_harness", `TEXT NOT NULL DEFAULT ''`},
+		{"judge_model", `TEXT NOT NULL DEFAULT ''`},
+		{"judge_effort", `TEXT NOT NULL DEFAULT ''`},
 	} {
 		if !runs[col.name] {
 			if _, err := tx.Exec(`ALTER TABLE runs ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
@@ -324,6 +376,22 @@ func migrate(db *sql.DB) error {
 	}
 	if !runs["launch_id"] {
 		if err := groupOldRuns(tx); err != nil {
+			return err
+		}
+	}
+	trials, err := columns(tx, "trials")
+	if err != nil {
+		return err
+	}
+	if !trials["cost_includes_judge"] {
+		// Only a review that reached grading had a judge; a harness error is stored without "grade: ".
+		if _, err := tx.Exec(`
+			ALTER TABLE trials ADD COLUMN judge_cost_usd REAL NOT NULL DEFAULT 0;
+			ALTER TABLE trials ADD COLUMN cost_includes_judge INTEGER NOT NULL DEFAULT 0;
+			ALTER TABLE trials ADD COLUMN judge_cost_unknown INTEGER NOT NULL DEFAULT 0;
+			UPDATE trials SET cost_includes_judge = 1
+			WHERE run_id IN (SELECT id FROM runs WHERE role = 'review')
+				AND (infra_error = 0 OR error LIKE 'grade: %');`); err != nil {
 			return err
 		}
 	}
@@ -435,11 +503,12 @@ func (s *Store) CreateRun(ctx context.Context, r Run) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO runs (id, role, flow_role, harness, model, effort, prompt_name, prompt_hash, prompt_text, k, started_at, finished_at, notes,
-			case_kind, launch_id, requested_cases, suite_cases, interrupted)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			case_kind, launch_id, requested_cases, suite_cases, interrupted, judge_harness, judge_model, judge_effort)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Role, r.FlowRole, r.Harness, r.Model, r.Effort, r.PromptName, r.PromptHash, r.PromptText, r.K,
 		r.StartedAt.UTC().Format(time.RFC3339Nano), finished, r.Notes,
 		cmp.Or(r.CaseKind, "generic"), cmp.Or(r.LaunchID, r.ID), strings.Join(r.RequestedCases, ","), r.SuiteCases, boolInt(r.Interrupted),
+		r.JudgeHarness, r.JudgeModel, r.JudgeEffort,
 	)
 	if err != nil {
 		return fmt.Errorf("create run %s: %w", r.ID, err)
@@ -466,8 +535,8 @@ func (s *Store) RecordTrial(ctx context.Context, t Trial) error {
 		INSERT INTO trials (
 			run_id, case_id, trial_num, passed, score, cost_usd, wall_ms,
 			input_tokens, output_tokens, infra_error, error, summary,
-			details_json, output, diff_patch, verify_log
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			details_json, output, diff_patch, verify_log, judge_cost_usd, cost_includes_judge, judge_cost_unknown
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(run_id, case_id, trial_num) DO UPDATE SET
 			passed = excluded.passed,
 			score = excluded.score,
@@ -481,10 +550,13 @@ func (s *Store) RecordTrial(ctx context.Context, t Trial) error {
 			details_json = excluded.details_json,
 			output = excluded.output,
 			diff_patch = excluded.diff_patch,
-			verify_log = excluded.verify_log`,
+			verify_log = excluded.verify_log,
+			judge_cost_usd = excluded.judge_cost_usd,
+			cost_includes_judge = excluded.cost_includes_judge,
+			judge_cost_unknown = excluded.judge_cost_unknown`,
 		t.RunID, t.CaseID, t.TrialNum, boolInt(t.Passed), t.Score, t.CostUSD, t.WallMS,
 		t.InputTokens, t.OutputTokens, boolInt(t.InfraError), t.Error, t.Summary,
-		t.DetailsJSON, t.Output, t.DiffPatch, t.VerifyLog,
+		t.DetailsJSON, t.Output, t.DiffPatch, t.VerifyLog, t.JudgeCostUSD, boolInt(t.CostIncludesJudge), boolInt(t.JudgeCostUnknown),
 	)
 	if err != nil {
 		return fmt.Errorf("record trial %s/%s#%d: %w", t.RunID, t.CaseID, t.TrialNum, err)
@@ -563,7 +635,8 @@ func (s *Store) History(ctx context.Context, kind string, limit int) ([]Launch, 
 	}
 
 	tRows, err := s.db.QueryContext(ctx, `
-		SELECT t.run_id, t.case_id, t.trial_num, t.passed, t.score, t.cost_usd, t.wall_ms, t.infra_error, t.error, t.summary
+		SELECT t.run_id, t.case_id, t.trial_num, t.passed, t.score, t.cost_usd, t.wall_ms, t.infra_error, t.error, t.summary,
+			t.judge_cost_usd, t.cost_includes_judge, t.judge_cost_unknown
 		FROM trials t JOIN runs r ON r.id = t.run_id JOIN (`+latest+`) l ON l.launch_id = r.launch_id
 		WHERE r.case_kind = ?1
 		ORDER BY t.run_id, t.case_id, t.trial_num`, kind, limit)
@@ -574,7 +647,7 @@ func (s *Store) History(ctx context.Context, kind string, limit int) ([]Launch, 
 	for tRows.Next() {
 		var t Trial
 		if err := tRows.Scan(&t.RunID, &t.CaseID, &t.TrialNum, &t.Passed, &t.Score, &t.CostUSD, &t.WallMS,
-			&t.InfraError, &t.Error, &t.Summary); err != nil {
+			&t.InfraError, &t.Error, &t.Summary, &t.JudgeCostUSD, &t.CostIncludesJudge, &t.JudgeCostUnknown); err != nil {
 			return nil, fmt.Errorf("history trials: %w", err)
 		}
 		if i, ok := at[t.RunID]; ok { // a run recorded between the two queries has no place yet
@@ -638,7 +711,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (RunDetail, error) {
 		SELECT
 			run_id, case_id, trial_num, passed, score, cost_usd, wall_ms,
 			input_tokens, output_tokens, infra_error, error, summary,
-			details_json, output, diff_patch, verify_log
+			details_json, output, diff_patch, verify_log, judge_cost_usd, cost_includes_judge, judge_cost_unknown
 		FROM trials
 		WHERE run_id = ?
 		ORDER BY case_id ASC, trial_num ASC`, id)
@@ -654,7 +727,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (RunDetail, error) {
 		if err := tRows.Scan(
 			&t.RunID, &t.CaseID, &t.TrialNum, &passed, &t.Score, &t.CostUSD, &t.WallMS,
 			&t.InputTokens, &t.OutputTokens, &infra, &t.Error, &t.Summary,
-			&t.DetailsJSON, &t.Output, &t.DiffPatch, &t.VerifyLog,
+			&t.DetailsJSON, &t.Output, &t.DiffPatch, &t.VerifyLog, &t.JudgeCostUSD, &t.CostIncludesJudge, &t.JudgeCostUnknown,
 		); err != nil {
 			return RunDetail{}, err
 		}
@@ -761,6 +834,7 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 	var sharedBaseScore, sharedCandScore float64
 	var sharedBasePasses, sharedBaseValid, sharedCandPasses, sharedCandValid int
 	var sharedBaseCost, sharedCandCost float64
+	var sharedBaseJudge, sharedCandJudge Cost
 	var sharedBaseWall, sharedCandWall int64
 	var sharedBaseTokens, sharedCandTokens int64
 	var comparableCases int
@@ -792,34 +866,38 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 			sharedCandValid += cc.ValidTrials
 			sharedBaseCost += bc.TotalCostUSD
 			sharedCandCost += cc.TotalCostUSD
+			sharedBaseJudge.Add(bc.Cost)
+			sharedCandJudge.Add(cc.Cost)
 			sharedBaseWall += bc.AvgWallMS
 			sharedCandWall += cc.AvgWallMS
 			sharedBaseTokens += bc.TotalTokens
 			sharedCandTokens += cc.TotalTokens
 		}
+		baseUSD, candUSD, withJudge := ComparableCosts(bc.TotalCostUSD, bc.Cost, cc.TotalCostUSD, cc.Cost)
 		diff.Cases = append(diff.Cases, CaseDiff{
-			CaseID:        id,
-			Status:        status,
-			BaseScore:     bc.MeanScore,
-			CandScore:     cc.MeanScore,
-			ScoreDelta:    scoreDelta,
-			BasePasses:    bc.Passes,
-			BaseValid:     bc.ValidTrials,
-			CandPasses:    cc.Passes,
-			CandValid:     cc.ValidTrials,
-			BaseCostUSD:   bc.TotalCostUSD,
-			CandCostUSD:   cc.TotalCostUSD,
-			CostDeltaUSD:  cc.TotalCostUSD - bc.TotalCostUSD,
-			BaseAvgWallMS: bc.AvgWallMS,
-			CandAvgWallMS: cc.AvgWallMS,
-			WallMSDelta:   cc.AvgWallMS - bc.AvgWallMS,
-			BaseTokens:    bc.TotalTokens,
-			CandTokens:    cc.TotalTokens,
-			TokensDelta:   cc.TotalTokens - bc.TotalTokens,
-			BaseSummary:   bc.Summary,
-			CandSummary:   cc.Summary,
-			BaseTrials:    baseTrials[id],
-			CandTrials:    candTrials[id],
+			CaseID:            id,
+			Status:            status,
+			BaseScore:         bc.MeanScore,
+			CandScore:         cc.MeanScore,
+			ScoreDelta:        scoreDelta,
+			BasePasses:        bc.Passes,
+			BaseValid:         bc.ValidTrials,
+			CandPasses:        cc.Passes,
+			CandValid:         cc.ValidTrials,
+			BaseCostUSD:       baseUSD,
+			CandCostUSD:       candUSD,
+			CostDeltaUSD:      candUSD - baseUSD,
+			CostIncludesJudge: withJudge,
+			BaseAvgWallMS:     bc.AvgWallMS,
+			CandAvgWallMS:     cc.AvgWallMS,
+			WallMSDelta:       cc.AvgWallMS - bc.AvgWallMS,
+			BaseTokens:        bc.TotalTokens,
+			CandTokens:        cc.TotalTokens,
+			TokensDelta:       cc.TotalTokens - bc.TotalTokens,
+			BaseSummary:       bc.Summary,
+			CandSummary:       cc.Summary,
+			BaseTrials:        baseTrials[id],
+			CandTrials:        candTrials[id],
 		})
 	}
 	for id := range candCases {
@@ -835,7 +913,8 @@ func (s *Store) DiffRuns(ctx context.Context, baseID, candID string, margin floa
 
 	if comparableCases > 0 {
 		diff.ScoreDelta = (sharedCandScore - sharedBaseScore) / float64(comparableCases)
-		diff.CostDeltaUSD = sharedCandCost - sharedBaseCost
+		baseUSD, candUSD, withJudge := ComparableCosts(sharedBaseCost, sharedBaseJudge, sharedCandCost, sharedCandJudge)
+		diff.CostDeltaUSD, diff.CostIncludesJudge = candUSD-baseUSD, withJudge
 		diff.WallMSDelta = (sharedCandWall - sharedBaseWall) / int64(comparableCases)
 		diff.TokensDelta = sharedCandTokens - sharedBaseTokens
 		var baseRate, candRate float64
@@ -886,6 +965,7 @@ func aggregateCases(trials []Trial) []CaseSummary {
 		var wallSum int64
 		for _, t := range ts {
 			cs.TotalCostUSD += t.CostUSD
+			cs.Cost.Add(t.Cost)
 			cs.InputTokens += t.InputTokens
 			cs.OutputTokens += t.OutputTokens
 			cs.TotalTokens += t.InputTokens + t.OutputTokens
@@ -937,8 +1017,9 @@ func scanRunSummary(sc scanner) (RunSummary, error) {
 		&rs.ID, &rs.Role, &rs.FlowRole, &rs.Harness, &rs.Model, &rs.Effort, &rs.PromptName, &rs.PromptHash, &rs.PromptText,
 		&rs.K, &started, &finished, &rs.Notes,
 		&rs.CaseKind, &rs.LaunchID, &requested, &rs.SuiteCases, &rs.Interrupted,
+		&rs.JudgeHarness, &rs.JudgeModel, &rs.JudgeEffort,
 		&isBase, &rs.CasesCount, &rs.TrialsTotal, &rs.ValidTrials, &rs.Passes,
-		&rs.InfraErrors, &rs.MeanScore, &rs.TotalCostUSD, &avgWall,
+		&rs.InfraErrors, &rs.MeanScore, &rs.TotalCostUSD, &rs.JudgeCostUSD, &rs.CostIncludesJudge, &rs.JudgeCostUnknown, &avgWall,
 		&rs.TotalInputTokens, &rs.TotalOutputTokens, &rs.TotalTokens,
 	)
 	if err != nil {

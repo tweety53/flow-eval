@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -12,17 +13,19 @@ import (
 	"time"
 
 	"github.com/tweety53/flow-eval/internal/cases"
+	"github.com/tweety53/flow-eval/internal/grade"
 	"github.com/tweety53/flow-eval/internal/harness"
 	"github.com/tweety53/flow-eval/internal/store"
 )
 
 type fakeHarness struct {
 	text string
+	cost float64 // 0 means 0.01
 }
 
 func (f fakeHarness) Name() string { return "fake" }
 func (f fakeHarness) Run(context.Context, harness.Request) (harness.Response, error) {
-	return harness.Response{Text: f.text, CostUSD: 0.01, InputTokens: 100, OutputTokens: 20}, nil
+	return harness.Response{Text: f.text, CostUSD: cmp.Or(f.cost, 0.01), InputTokens: 100, OutputTokens: 20}, nil
 }
 
 func TestExecuteVisualEndToEnd(t *testing.T) {
@@ -257,5 +260,104 @@ func TestLaunch_StopsWhenAResultCannotBeStored(t *testing.T) {
 				t.Errorf("run %s: interrupted = %v, err = %v", id, d.Summary.Interrupted, err)
 			}
 		}
+	}
+}
+
+// reviewCase writes a review case with one labelled defect and returns it.
+func reviewCase(t *testing.T, id string) cases.Case {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"diff.patch": "diff --git a/x.go b/x.go\n", "labels.json": `{"defects":[{"id":"D1","file":"x.go","severity":"critical","summary":"bug"}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cases.Case{ID: id, Role: "review", Kind: "generic", Title: "t", Dir: dir}
+}
+
+func TestExecute_KeepsTheJudgesPriceApart(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for name, answer := range map[string]string{
+		"graded":               `{"matched":["D1"],"missed":[],"false_positives":[],"summary":"ok"}`,
+		"unreadable judgement": "no json here",
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, err := Execute(t.Context(), Config{
+				Role: "review", Harness: fakeHarness{text: "report"}, Model: name, Effort: "low", PromptText: "p", Store: st,
+				Cases: []cases.Case{reviewCase(t, "r1")},
+				Judge: grade.HarnessJudge{Harness: fakeHarness{text: answer, cost: 0.02}, Model: "judge-model", Effort: "high"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := st.GetRun(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := d.Trials[0]; got.CostUSD != 0.01 || got.JudgeCostUSD != 0.02 || got.CostIncludesJudge {
+				t.Errorf("model cost %v, judge cost %v, together %v, want 0.01 and 0.02 apart", got.CostUSD, got.JudgeCostUSD, got.CostIncludesJudge)
+			}
+			if s := d.Summary; s.JudgeHarness != "fake" || s.JudgeModel != "judge-model" || s.JudgeEffort != "high" {
+				t.Errorf("judge = %q %q %q", s.JudgeHarness, s.JudgeModel, s.JudgeEffort)
+			}
+		})
+	}
+}
+
+// failingHarness fails every call without reporting a price.
+type failingHarness struct{}
+
+func (failingHarness) Name() string { return "failing" }
+func (failingHarness) Run(context.Context, harness.Request) (harness.Response, error) {
+	return harness.Response{}, errors.New("exit status 1")
+}
+
+func TestExecute_DoesNotCallAFailedJudgeFree(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := Execute(t.Context(), Config{
+		Role: "review", Harness: fakeHarness{text: "report"}, Model: "m", Effort: "low", PromptText: "p", Store: st,
+		Cases: []cases.Case{reviewCase(t, "r1")}, Judge: grade.HarnessJudge{Harness: failingHarness{}, Model: "j", Effort: "low"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.GetRun(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Trials[0]; !got.JudgeCostUnknown || got.CostIncludesJudge || got.CostUSD != 0.01 || !got.InfraError {
+		t.Errorf("trial = %+v, want an unscored one with an unknown judge's price", got)
+	}
+}
+
+func TestExecute_NamesNoJudgeWhereNoneGrades(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := Execute(t.Context(), Config{
+		Role: "visual", Harness: fakeHarness{text: `{"verdict":"match"}`}, Model: "m", Effort: "low", PromptText: "p", Store: st,
+		Cases: []cases.Case{visualCase(t, "c1")}, Judge: grade.HarnessJudge{Harness: failingHarness{}, Model: "j", Effort: "low"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.GetRun(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := d.Summary; s.JudgeHarness != "" || s.JudgeModel != "" || s.JudgeEffort != "" || d.Trials[0].JudgeCostUnknown {
+		t.Errorf("a visual run names a judge: %+v", s.Run)
 	}
 }
