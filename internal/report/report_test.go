@@ -22,8 +22,8 @@ func TestReportFormattingAndWebHandler(t *testing.T) {
 	defer st.Close()
 
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	_ = st.CreateRun(ctx, store.Run{ID: "r1", Role: "impl", Harness: "claude-code", Model: "sonnet", Effort: "low", K: 1, StartedAt: now})
-	_ = st.CreateRun(ctx, store.Run{ID: "r2", Role: "impl", Harness: "claude-code", Model: "haiku", Effort: "low", K: 1, StartedAt: now.Add(time.Minute)})
+	createRun(t, st, store.Run{ID: "r1", Role: "impl", Harness: "claude", Model: "sonnet", Effort: "low", K: 1, StartedAt: now})
+	createRun(t, st, store.Run{ID: "r2", Role: "impl", Harness: "claude", Model: "haiku", Effort: "low", K: 1, StartedAt: now.Add(time.Minute)})
 	_ = st.RecordTrial(ctx, store.Trial{RunID: "r1", CaseID: "c1", TrialNum: 1, Passed: false, Score: 0, CostUSD: 0.05, WallMS: 2000, Summary: "test failed"})
 	_ = st.RecordTrial(ctx, store.Trial{RunID: "r2", CaseID: "c1", TrialNum: 1, Passed: true, Score: 100, CostUSD: 0.01, WallMS: 1000, Summary: "all green"})
 

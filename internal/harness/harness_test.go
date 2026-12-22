@@ -8,7 +8,6 @@ func TestNewHarness(t *testing.T) {
 		want string
 	}{
 		{"claude", "claude"},
-		{"claude-code", "claude"},
 		{"agy", "agy"},
 	} {
 		h, err := New(tc.in)
@@ -19,8 +18,10 @@ func TestNewHarness(t *testing.T) {
 			t.Fatalf("New(%q).Name() = %q, want %q", tc.in, h.Name(), tc.want)
 		}
 	}
-	if _, err := New("codex"); err == nil {
-		t.Fatal("expected error for unsupported harness codex")
+	for _, name := range []string{"codex", "claude-code"} {
+		if _, err := New(name); err == nil {
+			t.Errorf("New(%q) succeeded, want an error", name)
+		}
 	}
 }
 

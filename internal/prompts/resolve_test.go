@@ -92,7 +92,6 @@ func TestResolveReviewRoles(t *testing.T) {
 
 func TestIsCustom(t *testing.T) {
 	for name, want := range map[string]bool{
-		"":                  false,
 		"prompts/review.md": false,
 		"agents@29c1a0a5f:skills/flow/reviewers/primary.md": false,
 		"prompts/visual.md":  true, // another role's prompt

@@ -241,10 +241,8 @@ var funcMap = template.FuncMap{
 	"inc":       func(n int) int { return n + 1 },
 	"truncate":  truncate,
 	"money":     money,
-	"inclJudge": inclJudge,
 	"judgeCost": judgeCost,
 	"judgeName": judgeName,
-	"runCosts":  runCosts,
 	"tok":       formatTokens,
 	"signedTok": signedTokens,
 	"tokDeltaClass": func(n int64) string {
@@ -379,15 +377,15 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
 <div class="cards">
   <div class="card"><div class="label">Pass Rate</div><div class="value">{{.Summary.Passes}}/{{.Summary.ValidTrials}}</div><div class="sub">{{pct .Summary.PassRate}}</div></div>
   <div class="card"><div class="label">Mean Score</div><div class="value">{{printf "%.1f" .Summary.MeanScore}}</div><div class="sub">out of 100</div></div>
-  <div class="card"><div class="label">Est. Cost</div><div class="value">{{money .Summary.TotalCostUSD}}</div><div class="sub">approx PAYG{{if .Judged}}, {{if .Summary.CostIncludesJudge}}incl. judge{{else}}model only{{end}}{{end}}</div></div>
-  {{if .Judged}}<div class="card"><div class="label">Judge Cost</div><div class="value">{{judgeCost .Summary.Role .Summary.Cost}}</div><div class="sub">{{judgeName .Summary.Run}}{{with .Summary.JudgeHarness}} · {{.}}{{end}}</div></div>{{end}}
+  <div class="card"><div class="label">Est. Cost</div><div class="value">{{money .Summary.TotalCostUSD}}</div><div class="sub">approx PAYG{{if .Judged}}, model only{{end}}</div></div>
+  {{if .Judged}}<div class="card"><div class="label">Judge Cost</div><div class="value">{{judgeCost .Summary.Role .Summary.Cost}}</div><div class="sub">{{judgeName .Summary.Run}} · {{.Summary.JudgeHarness}}</div></div>{{end}}
   <div class="card"><div class="label">Tokens</div><div class="value">{{tok .Summary.TotalTokens}}</div><div class="sub">{{tok .Summary.TotalInputTokens}} in · {{tok .Summary.TotalOutputTokens}} out</div><div class="sub">{{tokens .Totals}}</div></div>
   <div class="card"><div class="label">Turns</div><div class="value">{{count .Totals.Turns}}</div><div class="sub">{{counted .Totals.ToolCalls "tool call"}}{{if .Totals.Incomplete}}, some trials not fully recorded{{end}}</div></div>
   <div class="card"><div class="label">Avg Wall</div><div class="value">{{sec .Summary.AvgWallMS}}</div><div class="sub">k={{.Summary.K}}</div><div class="sub">all trials: {{times .Totals}}</div></div>
 </div>
 <details>
-  <summary>Prompt Snapshot — {{or .Summary.PromptName "default"}} {{if .Summary.PromptHash}}<span class="muted small">({{shortHash .Summary.PromptHash}})</span>{{end}}</summary>
-  {{if .Summary.PromptText}}<pre>{{.Summary.PromptText}}</pre>{{else}}<p class="muted small">No prompt snapshot stored for this run.</p>{{end}}
+  <summary>Prompt Snapshot — {{.Summary.PromptName}} <span class="muted small">({{shortHash .Summary.PromptHash}})</span></summary>
+  <pre>{{.Summary.PromptText}}</pre>
 </details>
 <h2>Cases</h2>
 <table>
@@ -398,7 +396,7 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
     <td><strong>{{.CaseID}}</strong></td>
     <td>{{.Passes}}/{{.ValidTrials}}</td>
     <td>{{printf "%.1f" .MeanScore}}</td>
-    <td>{{money .TotalCostUSD}}{{inclJudge .CostIncludesJudge}}</td>
+    <td>{{money .TotalCostUSD}}</td>
     {{if $.Judged}}<td>{{judgeCost $.Summary.Role .Cost}}</td>{{end}}
     <td>{{tok .TotalTokens}} <span class="muted small">({{tok .InputTokens}}/{{tok .OutputTokens}})</span></td>
     <td>{{count .Turns}}</td>
@@ -412,7 +410,7 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
 <h2>Trials</h2>
 {{range $trial := .Trials}}
 <details{{if eq .TrialNum 1}} id="case-{{.CaseID}}"{{end}}>
-  <summary>{{.CaseID}} #{{.TrialNum}} — {{if .InfraError}}<span class="badge warn">INFRA</span>{{else if .Passed}}<span class="badge ok">PASS</span>{{else}}<span class="badge bad">FAIL</span>{{end}} score {{printf "%.1f" .Score}} · {{money .CostUSD}}{{inclJudge .CostIncludesJudge}}{{if $.Judged}} · judge {{judgeCost $.Summary.Role .Cost}}{{end}} · {{sec .WallMS}} · {{tok .InputTokens}} in / {{tok .OutputTokens}} out</summary>
+  <summary>{{.CaseID}} #{{.TrialNum}} — {{if .InfraError}}<span class="badge warn">INFRA</span>{{else if .Passed}}<span class="badge ok">PASS</span>{{else}}<span class="badge bad">FAIL</span>{{end}} score {{printf "%.1f" .Score}} · {{money .CostUSD}}{{if $.Judged}} · judge {{judgeCost $.Summary.Role .Cost}}{{end}} · {{sec .WallMS}} · {{tok .InputTokens}} in / {{tok .OutputTokens}} out</summary>
   {{with .Verdict}}<h4>Judge verdict <span class="small">({{judgeName $.Summary.Run}})</span></h4>
   <dl class="verdict">
     <dt>Found</dt><dd>{{if .Found}}{{template "defects" .Found}}{{else if .Missed}}none{{else}}no defects to find{{end}}</dd>
@@ -461,7 +459,7 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
     <select name="base" onchange="this.form.submit()">
       {{if not .BaseID}}<option value="" selected>Pick a run</option>{{end}}
       {{range .RoleRuns}}
-      <option value="{{.ID}}" {{if eq .ID $.BaseID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}}{{inclJudge .CostIncludesJudge}} · {{sec .AvgWallMS}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
+      <option value="{{.ID}}" {{if eq .ID $.BaseID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
       {{end}}
     </select>
   </label>
@@ -469,7 +467,7 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
     <select name="cand" onchange="this.form.submit()">
       {{if not .CandID}}<option value="" selected>Pick a run</option>{{end}}
       {{range .RoleRuns}}
-      <option value="{{.ID}}" {{if eq .ID $.CandID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}}{{inclJudge .CostIncludesJudge}} · {{sec .AvgWallMS}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
+      <option value="{{.ID}}" {{if eq .ID $.CandID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
       {{end}}
     </select>
   </label>
@@ -495,9 +493,9 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
     <div class="sub">{{.Base.Passes}}/{{.Base.ValidTrials}} → {{.Cand.Passes}}/{{.Cand.ValidTrials}}</div>
   </div>
   <div class="card">
-    <div class="label">Est. Cost Δ{{inclJudge .CostIncludesJudge}}</div>
+    <div class="label">Est. Cost Δ</div>
     <div class="value {{lowerBetterClass .CostDeltaUSD}}">{{signedMoney .CostDeltaUSD}}</div>
-    <div class="sub">{{runCosts .Base .Cand}}</div>
+    <div class="sub">{{money .Base.TotalCostUSD}} → {{money .Cand.TotalCostUSD}}</div>
   </div>
   <div class="card">
     <div class="label">Tokens Δ</div>
@@ -513,9 +511,9 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
 {{if .OnlyInBase}}<p class="muted small">Only in base: {{range $i, $c := .OnlyInBase}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
 {{if .OnlyInCand}}<p class="muted small">Only in candidate: {{range $i, $c := .OnlyInCand}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
 <div class="small muted" style="margin:8px 0">
-  <strong>Base:</strong> {{if .Base.FlowRole}}<span class="badge flow">flow: {{.Base.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} <a href="/runs/{{.Base.ID}}"><code>{{or .Base.PromptName "—"}}</code> ({{shortHash .Base.PromptHash}})</a>
+  <strong>Base:</strong> {{if .Base.FlowRole}}<span class="badge flow">flow: {{.Base.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} <a href="/runs/{{.Base.ID}}"><code>{{.Base.PromptName}}</code> ({{shortHash .Base.PromptHash}})</a>
   &nbsp;→&nbsp;
-  <strong>Candidate:</strong> {{if .Cand.FlowRole}}<span class="badge flow">flow: {{.Cand.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} <a href="/runs/{{.Cand.ID}}"><code>{{or .Cand.PromptName "—"}}</code> ({{shortHash .Cand.PromptHash}})</a>
+  <strong>Candidate:</strong> {{if .Cand.FlowRole}}<span class="badge flow">flow: {{.Cand.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} <a href="/runs/{{.Cand.ID}}"><code>{{.Cand.PromptName}}</code> ({{shortHash .Cand.PromptHash}})</a>
 </div>
 <table>
   <thead>
@@ -526,12 +524,12 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
   <tr class="{{.Status}}">
     <td><strong>{{.CaseID}}</strong></td>
     <td><span class="badge {{if eq .Status "improved"}}ok{{else if eq .Status "regressed"}}bad{{else if eq .Status "infra"}}warn{{else}}role{{end}}">{{.Status}}</span></td>
-    <td>{{printf "%.1f" .BaseScore}} <span class="muted small">({{.BasePasses}}/{{.BaseValid}} · {{tok .BaseTokens}} · {{sec .BaseAvgWallMS}} · {{money .BaseCostUSD}}{{inclJudge .CostIncludesJudge}})</span></td>
-    <td>{{printf "%.1f" .CandScore}} <span class="muted small">({{.CandPasses}}/{{.CandValid}} · {{tok .CandTokens}} · {{sec .CandAvgWallMS}} · {{money .CandCostUSD}}{{inclJudge .CostIncludesJudge}})</span></td>
+    <td>{{printf "%.1f" .BaseScore}} <span class="muted small">({{.BasePasses}}/{{.BaseValid}} · {{tok .BaseTokens}} · {{sec .BaseAvgWallMS}} · {{money .BaseCostUSD}})</span></td>
+    <td>{{printf "%.1f" .CandScore}} <span class="muted small">({{.CandPasses}}/{{.CandValid}} · {{tok .CandTokens}} · {{sec .CandAvgWallMS}} · {{money .CandCostUSD}})</span></td>
     <td class="{{scoreClass .ScoreDelta}}">{{signedScore .ScoreDelta}}</td>
     <td class="{{tokDeltaClass .TokensDelta}}">{{signedTok .TokensDelta}}</td>
     <td class="{{wallDeltaClass .WallMSDelta}}">{{signedSec .WallMSDelta}}</td>
-    <td class="{{lowerBetterClass .CostDeltaUSD}}">{{signedMoney .CostDeltaUSD}}{{inclJudge .CostIncludesJudge}}</td>
+    <td class="{{lowerBetterClass .CostDeltaUSD}}">{{signedMoney .CostDeltaUSD}}</td>
   </tr>
   {{end}}
   </tbody>
@@ -539,12 +537,12 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
 <h2>Side-by-Side Case Details</h2>
 {{range .Cases}}
 <details {{if ne .Status "same"}}open{{end}}>
-  <summary>{{.CaseID}} — <span class="badge {{if eq .Status "improved"}}ok{{else if eq .Status "regressed"}}bad{{else if eq .Status "infra"}}warn{{else}}role{{end}}">{{.Status}}</span> · {{printf "%.1f" .BaseScore}} → {{printf "%.1f" .CandScore}} · {{signedSec .WallMSDelta}} · {{signedMoney .CostDeltaUSD}}{{inclJudge .CostIncludesJudge}}</summary>
+  <summary>{{.CaseID}} — <span class="badge {{if eq .Status "improved"}}ok{{else if eq .Status "regressed"}}bad{{else if eq .Status "infra"}}warn{{else}}role{{end}}">{{.Status}}</span> · {{printf "%.1f" .BaseScore}} → {{printf "%.1f" .CandScore}} · {{signedSec .WallMSDelta}} · {{signedMoney .CostDeltaUSD}}</summary>
   <div class="grid2">
     <div>
       <h4>Base: {{$.Diff.Base.Model}} ({{$.Diff.Base.Effort}})</h4>
       {{range .BaseTrials}}
-      <div class="small muted">#{{.TrialNum}} {{if .InfraError}}<span class="badge warn">INFRA</span>{{else if .Passed}}<span class="badge ok">PASS</span>{{else}}<span class="badge bad">FAIL</span>{{end}} · {{printf "%.1f" .Score}} · {{sec .WallMS}} · {{money .CostUSD}}{{inclJudge .CostIncludesJudge}} · {{tok .InputTokens}} in / {{tok .OutputTokens}} out</div>
+      <div class="small muted">#{{.TrialNum}} {{if .InfraError}}<span class="badge warn">INFRA</span>{{else if .Passed}}<span class="badge ok">PASS</span>{{else}}<span class="badge bad">FAIL</span>{{end}} · {{printf "%.1f" .Score}} · {{sec .WallMS}} · {{money .CostUSD}} · {{tok .InputTokens}} in / {{tok .OutputTokens}} out</div>
       {{if .Summary}}<p class="small">{{.Summary}}</p>{{end}}
       {{if .Error}}<pre>{{.Error}}</pre>{{end}}
       {{if .Output}}<pre>{{.Output}}</pre>{{end}}
@@ -554,7 +552,7 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
     <div>
       <h4>Candidate: {{$.Diff.Cand.Model}} ({{$.Diff.Cand.Effort}})</h4>
       {{range .CandTrials}}
-      <div class="small muted">#{{.TrialNum}} {{if .InfraError}}<span class="badge warn">INFRA</span>{{else if .Passed}}<span class="badge ok">PASS</span>{{else}}<span class="badge bad">FAIL</span>{{end}} · {{printf "%.1f" .Score}} · {{sec .WallMS}} · {{money .CostUSD}}{{inclJudge .CostIncludesJudge}} · {{tok .InputTokens}} in / {{tok .OutputTokens}} out</div>
+      <div class="small muted">#{{.TrialNum}} {{if .InfraError}}<span class="badge warn">INFRA</span>{{else if .Passed}}<span class="badge ok">PASS</span>{{else}}<span class="badge bad">FAIL</span>{{end}} · {{printf "%.1f" .Score}} · {{sec .WallMS}} · {{money .CostUSD}} · {{tok .InputTokens}} in / {{tok .OutputTokens}} out</div>
       {{if .Summary}}<p class="small">{{.Summary}}</p>{{end}}
       {{if .Error}}<pre>{{.Error}}</pre>{{end}}
       {{if .Output}}<pre>{{.Output}}</pre>{{end}}

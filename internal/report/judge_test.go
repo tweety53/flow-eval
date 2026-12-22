@@ -14,26 +14,21 @@ import (
 	"github.com/tweety53/flow-eval/internal/store"
 )
 
-func TestDrift_ComparesPricesOnTheSameFooting(t *testing.T) {
-	apart := func(model, judge float64) *cell {
+func TestDrift_LeavesOutTheJudge(t *testing.T) {
+	spent := func(model, judge float64) *cell {
 		return &cell{scored: true, sec: 10, cost: model, judge: store.Cost{JudgeCostUSD: judge}, trials: 1}
 	}
-	twice := apart(2, 2)
+	twice := spent(2, 2)
 	twice.trials = 2
-	together := func(sum float64, trials int) *cell {
-		return &cell{scored: true, sec: 10, cost: sum, judge: store.Cost{CostIncludesJudge: true}, trials: trials}
-	}
 	for _, tc := range []struct {
 		name      string
 		prev, now *cell
 		want      string
 	}{
-		{"only the judge got costlier", apart(1, 0.1), apart(1, 5), ""},
-		{"the model got costlier", apart(1, 5), apart(1.5, 0.1), "50% costlier"},
-		{"the same total after the split", together(1.5, 1), apart(1, 0.5), ""},
-		{"a higher total after the split", together(1, 1), apart(1, 0.5), "50% costlier incl. judge"},
-		{"the same total each, over more trials", together(2, 1), twice, ""},
-		{"both sums", together(2, 2), together(0.5, 1), "50% cheaper incl. judge"},
+		{"only the judge got costlier", spent(1, 0.1), spent(1, 5), ""},
+		{"the model got costlier", spent(1, 5), spent(1.5, 0.1), "50% costlier"},
+		{"the same price each, over more trials", spent(1, 1), twice, ""},
+		{"the model got cheaper", spent(2, 0.1), spent(1, 5), "50% cheaper"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.now.prev = tc.prev
@@ -83,7 +78,7 @@ func TestPages_ShowTheJudge(t *testing.T) {
 		run   store.Run
 		trial store.Trial
 	}{
-		{store.Run{ID: "old", Role: "review"}, store.Trial{CaseID: "leak", CostUSD: 0.5, CostIncludesJudge: true, DetailsJSON: verdict, Summary: "half of it"}},
+		{store.Run{ID: "first", Role: "review"}, store.Trial{CaseID: "leak", CostUSD: 0.25, JudgeCostUSD: 0.75, DetailsJSON: verdict, Summary: "half of it"}},
 		{store.Run{ID: "new", Role: "review", JudgeHarness: "claude", JudgeModel: "opus", JudgeEffort: "high"},
 			store.Trial{CaseID: "leak", CostUSD: 0.5, JudgeCostUSD: 0.25, DetailsJSON: verdict, Summary: "half of it", Trace: fullTrace()}},
 		{store.Run{ID: "gone", Role: "review"}, store.Trial{CaseID: "deleted", JudgeCostUSD: 0.25, DetailsJSON: `{"matched":[],"missed":["D9"],"false_positives":[],"summary":"s"}`, Summary: "s"}},
@@ -95,9 +90,7 @@ func TestPages_ShowTheJudge(t *testing.T) {
 	} {
 		r.run.Harness, r.run.Model, r.run.Effort, r.run.K, r.run.StartedAt = "claude", "haiku", "low", 1, _day.AddDate(0, 0, i)
 		r.trial.RunID, r.trial.TrialNum = r.run.ID, 1
-		if err := st.CreateRun(t.Context(), r.run); err != nil {
-			t.Fatal(err)
-		}
+		createRun(t, st, r.run)
 		if err := st.RecordTrial(t.Context(), r.trial); err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +100,6 @@ func TestPages_ShowTheJudge(t *testing.T) {
 		path         string
 		want, unwant []string
 	}{
-		{"/runs/old", []string{"0/1 0.0 $0.5000 incl. judge not recorded", "$0.5000 incl. judge · judge not recorded ·", "$0.5000 approx PAYG, incl. judge", "Judge Cost not recorded model not recorded", "· judge not recorded ·"}, []string{"$0.0000"}},
 		{"/runs/new", []string{
 			"$0.5000 approx PAYG, model only", "Judge Cost $0.2500 opus high · claude", "· $0.5000 · judge $0.2500 ·", "Judge verdict (opus high)",
 			"Found D1 rows never closed x.go:7 · critical Missed D2 error dropped y.go · important False positives claims a race Summary half of it",
@@ -115,16 +107,14 @@ func TestPages_ShowTheJudge(t *testing.T) {
 		{"/runs/gone", []string{"Found none Missed D9 False positives none"}, nil},
 		{"/runs/clean", []string{"Found no defects to find Missed none"}, nil},
 		{"/runs/impl", []string{"$0.5000 approx PAYG Tokens", "all green"}, []string{"udge"}},
-		{"/", []string{"$0.50 total judge $0.25", "$0.50 total incl. judge, price not recorded", "$0.50 incl. judge"}, nil},
+		{"/", []string{"$0.50 total judge $0.25", "$0.50 total judge not recorded"}, nil},
 		{"/runs/failed", []string{"Judge Cost not recorded opus high", "· $0.5000 · judge not recorded ·", "why it failed"}, []string{"$0.0000", "Judge verdict"}},
 		{"/runs/unreadable", []string{"kept summary"}, []string{"Judge verdict"}},
-		{"/diff?base=old&cand=new", []string{
-			"Est. Cost Δ incl. judge +$0.2500 $0.5000 → $0.7500 incl. judge",
-			"$0.5000 incl. judge) 0.0 (0/1 · 0 · 0.0s · $0.7500 incl. judge)",
-			"+$0.2500 incl. judge Side-by-Side", "+$0.2500 incl. judge Base:",
-			"Base: haiku (low) #1 FAIL · 0.0 · 0.0s · $0.5000 incl. judge ·",
-		}, nil},
-		{"/diff?base=new&cand=old", []string{"Candidate: haiku (low) #1 FAIL · 0.0 · 0.0s · $0.5000 incl. judge ·"}, nil},
+		{"/diff?base=first&cand=new", []string{
+			"Est. Cost Δ +$0.2500 $0.2500 → $0.5000",
+			"$0.2500) 0.0 (0/1 · 0 · 0.0s · $0.5000)",
+			"Base: haiku (low) #1 FAIL · 0.0 · 0.0s · $0.2500 ·",
+		}, []string{"$0.7500"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			page := text(get(t, h, tc.path))
@@ -142,26 +132,6 @@ func TestPages_ShowTheJudge(t *testing.T) {
 	}
 }
 
-func TestComparePage_MarksOldRunsInBothPickers(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	for _, id := range []string{"a", "b"} {
-		if err := st.CreateRun(t.Context(), store.Run{ID: id, Role: "review", Model: "m", K: 1, StartedAt: _day}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := st.RecordTrial(t.Context(), store.Trial{RunID: "a", CaseID: "c", TrialNum: 1, CostUSD: 0.5, CostIncludesJudge: true}); err != nil {
-		t.Fatal(err)
-	}
-	page := text(get(t, NewHandler(st, t.TempDir()), "/diff?base=a&cand=b"))
-	if n := strings.Count(page, "$0.5000 incl. judge · 0.0s ["); n != 2 {
-		t.Errorf("%d pickers mark the old run, want 2:\n%s", n, page)
-	}
-}
-
 func TestJudgeCost_SaysWhatIsUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -169,12 +139,11 @@ func TestJudgeCost_SaysWhatIsUnknown(t *testing.T) {
 		line, full string
 	}{
 		{"known", store.Cost{JudgeCostUSD: 0.25}, "judge $0.25", "$0.2500"},
-		{"held by the model's", store.Cost{CostIncludesJudge: true}, "incl.", "not recorded"},
 		{"failed", store.Cost{JudgeCostUnknown: true}, "judge not recorded", "not recorded"},
 		{"one of several failed", store.Cost{JudgeCostUSD: 0.25, JudgeCostUnknown: true}, "judge $0.25, some not recorded", "$0.2500, some not recorded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := judgeLine(tc.cost, "incl."); got != tc.line {
+			if got := judgeLine(tc.cost); got != tc.line {
 				t.Errorf("line = %q, want %q", got, tc.line)
 			}
 			if got := judgeCost("review", tc.cost); got != tc.full {
@@ -217,44 +186,23 @@ func TestLoadDefects_LogsAnInvalidCase(t *testing.T) {
 	}
 }
 
-func TestTerminal_MarksCostsHoldingTheJudges(t *testing.T) {
-	old := store.Cost{CostIncludesJudge: true}
-	var list, show, diff strings.Builder
-	WriteRunList(&list, []store.RunSummary{{Role: "review", TotalCostUSD: 1, Cost: old}, {Role: "impl", TotalCostUSD: 2}})
+func TestTerminal_ShowsTheJudgesPriceApart(t *testing.T) {
+	judge := store.Cost{JudgeCostUSD: 0.25}
+	var list, show strings.Builder
+	WriteRunList(&list, []store.RunSummary{{Role: "review", TotalCostUSD: 1, Cost: judge}, {Role: "impl", TotalCostUSD: 2}})
 	WriteRunDetail(&show, store.RunDetail{
-		Summary: store.RunSummary{Role: "review", TotalCostUSD: 1, Cost: old},
-		Cases:   []store.CaseSummary{{CaseID: "c", TotalCostUSD: 3, Cost: old}},
+		Summary: store.RunSummary{Role: "review", JudgeHarness: "agy", JudgeModel: "opus", JudgeEffort: "high", TotalCostUSD: 1, Cost: judge},
+		Cases:   []store.CaseSummary{{CaseID: "c", TotalCostUSD: 3, Cost: judge}},
 	})
-	WriteRunDiff(&diff, store.RunDiff{CostDeltaUSD: 1, CostIncludesJudge: true, Cases: []store.CaseDiff{{CaseID: "c", CostDeltaUSD: 3, CostIncludesJudge: true}}})
 	for _, tc := range []struct{ name, out, want string }{
-		{"list", list.String(), `\$1\.0000 incl\. judge +not recorded `},
+		{"list", list.String(), `\$1\.0000 +\$0\.2500 `},
 		{"list without a judge", list.String(), `\$2\.0000 +- `},
-		{"show total", show.String(), `cost \$1\.0000 incl\. judge  \|`},
-		{"show case", show.String(), `\$3\.0000 incl\. judge +not recorded `},
-		{"diff total", diff.String(), `cost \+\$1\.0000 incl\. judge  \|`},
-		{"diff case", diff.String(), `\+\$3\.0000 incl\. judge\n`},
+		{"show judge", show.String(), `Judge:    opus high · agy  \|  cost \$0\.2500\n`},
+		{"show total", show.String(), `cost \$1\.0000  \|`},
+		{"show case", show.String(), `\$3\.0000 +\$0\.2500 `},
 	} {
 		if !regexp.MustCompile(tc.want).MatchString(tc.out) {
 			t.Errorf("%s misses %s:\n%s", tc.name, tc.want, tc.out)
 		}
-	}
-}
-
-func TestWriteRunDetail_ShowsTheJudge(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		run  store.RunSummary
-		want string
-	}{
-		{"apart", store.RunSummary{Role: "review", JudgeHarness: "agy", JudgeModel: "opus", JudgeEffort: "high", TotalCostUSD: 1, JudgeCostUSD: 0.25}, "Judge:    opus high · agy  |  cost $0.2500"},
-		{"together", store.RunSummary{Role: "review", TotalCostUSD: 1, CostIncludesJudge: true}, "Judge:    model not recorded  |  cost not recorded"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var b strings.Builder
-			WriteRunDetail(&b, store.RunDetail{Summary: tc.run})
-			if !strings.Contains(b.String(), tc.want) {
-				t.Errorf("detail misses %q:\n%s", tc.want, b.String())
-			}
-		})
 	}
 }

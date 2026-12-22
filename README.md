@@ -65,18 +65,17 @@ A case's name in an expanded run opens its own page.
 
 **Compare runs** (`/diff`) compares any two runs of the same case kind and role, picked from two lists. It opens on the two newest; opened from a run's page, it has that run as the candidate and waits for you to pick the base.
 
-A page shows the latest 200 launches. Runs recorded before launches existed are generic; those of different suites with the same harness, model, effort and flow side that started within 10 minutes are shown as one launch.
+A page shows the latest 200 launches.
 
 ### Judge
 
 Only review cases use a judge. Its verdict, model, effort and price are kept with the run:
 
-- **Prices**: a cost is the model's own, on the charts too. The judge's is shown beside it, on the history rows, in an expanded run of a case, on the run page, and in `list` and `show`.
+- **Prices**: a cost is the model's own, on the charts and in every comparison too. The judge's is shown beside it, on the history rows, in an expanded run of a case, on the run page, and in `list` and `show`.
 - **Failed judge calls**: a judge call that fails without reporting its price is "not recorded", never $0; a total with one shows the known part.
 - **Verdict**: on the run page, each graded review trial lists the defects the review found and missed, its false positives, and the judge's summary. Defects are described from the case's current `labels.json`; one no longer there shows only its id.
-- **Older runs**: runs recorded before the two prices were kept apart hold only their sum, marked "incl. judge", with the judge's price and model "not recorded". Comparing one with any run compares both with the judge's price included, and says "incl. judge". Every other price change is the model's alone.
 
-In `--json` and the API, `cost_usd` and `total_cost_usd` are the model's cost and `judge_cost_usd` the judge's. `cost_includes_judge: true` marks an older sum; `judge_cost_usd` is then absent. `judge_cost_unknown: true` marks a failed judge call without a price; `judge_cost_usd` then holds only the known part.
+In `--json` and the API, `cost_usd` and `total_cost_usd` are the model's cost and `judge_cost_usd` the judge's. `judge_cost_unknown: true` marks a failed judge call without a price; `judge_cost_usd` then holds only the known part.
 
 ### What the agent did
 
@@ -88,9 +87,9 @@ Each trial keeps what its CLI reported while it ran, for both harnesses. The run
 - **Time**: waiting on the model, and running tools. Tool calls made at once each count in full, so the two can add up to more than the wall time.
 - **Model**: a run keeps the model name it was asked for (`model`), and each trial the one the CLI reported (`reported_model`). `claude` reports the exact id, such as `claude-sonnet-5-6`; `agy` only repeats the requested alias, and is labelled so.
 
-What was not reported is "not recorded", never 0: everything on trials recorded before this was kept, and the tokens, the model time and, when a tool call did not finish, the tool time of a trial cut short, which still keeps its turns and tool calls. A total covers the trials that have the value and says when some do not. `--json` and the API leave such fields out, and mark such a total `totals_incomplete: true`.
+What was not reported is "not recorded", never 0: the tokens, the model time and, when a tool call did not finish, the tool time of a trial cut short, which still keeps its turns and tool calls; and everything of a trial whose CLI printed nothing. A total covers the trials that have the value and says when some do not. `--json` and the API leave such fields out, and mark such a total `totals_incomplete: true`.
 
-`agy` counts thinking tokens within its output tokens. Runs of it recorded before this was accounted for counted them twice, so their output tokens and estimated cost are too high.
+`agy` counts thinking tokens within its output tokens.
 
 ## Cases
 
@@ -110,4 +109,4 @@ See [docs/cases.md](docs/cases.md) for how to write a case.
 
 ## Storage
 
-Results live in `data/eval.db` (gitignored, configurable via `--db`). Nothing from runs is committed to git.
+Results live in `data/eval.db` (gitignored, configurable via `--db`). Nothing from runs is committed to git. The file is created when missing; one made by another version of flow-eval is refused.

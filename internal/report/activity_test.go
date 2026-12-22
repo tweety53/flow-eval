@@ -61,9 +61,7 @@ func TestPages_ShowWhatTheAgentDid(t *testing.T) {
 		id, harness string
 		trace       trace.Trace
 	}{{"new", "claude", fullTrace()}, {"old", "claude", trace.Trace{}}, {"agy", "agy", alias}} {
-		if err := st.CreateRun(t.Context(), store.Run{ID: r.id, Role: "impl", Harness: r.harness, Model: "m", K: 1, StartedAt: _day.AddDate(0, 0, i)}); err != nil {
-			t.Fatal(err)
-		}
+		createRun(t, st, store.Run{ID: r.id, Role: "impl", Harness: r.harness, Model: "m", K: 1, StartedAt: _day.AddDate(0, 0, i)})
 		if err := st.RecordTrial(t.Context(), store.Trial{RunID: r.id, CaseID: "c", TrialNum: 1, Trace: r.trace}); err != nil {
 			t.Fatal(err)
 		}

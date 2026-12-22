@@ -40,7 +40,7 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t%s\t%s\t%s\t%.1fs\n",
 			r.ID, r.CaseKind, r.Role, fr, r.Model, r.Effort,
 			r.Passes, r.ValidTrials, r.PassRate*100,
-			r.MeanScore, money(r.TotalCostUSD)+inclJudge(r.CostIncludesJudge), cmp.Or(judgeCost(r.Role, r.Cost), "-"), formatTokens(r.TotalTokens), float64(r.AvgWallMS)/1000)
+			r.MeanScore, money(r.TotalCostUSD), cmp.Or(judgeCost(r.Role, r.Cost), "-"), formatTokens(r.TotalTokens), float64(r.AvgWallMS)/1000)
 	}
 	tw.Flush()
 }
@@ -58,18 +58,12 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 	if s.FlowRole != "" {
 		fmt.Fprintf(w, "Flow:     %s\n", s.FlowRole)
 	}
-	if s.PromptName != "" {
-		fmt.Fprintf(w, "Prompt:   %s (%s)\n", s.PromptName, shortHash(s.PromptHash))
-	}
+	fmt.Fprintf(w, "Prompt:   %s (%s)\n", s.PromptName, shortHash(s.PromptHash))
 	if s.Role == _judgeRole {
-		name := judgeName(s.Run)
-		if s.JudgeHarness != "" {
-			name += " · " + s.JudgeHarness
-		}
-		fmt.Fprintf(w, "Judge:    %s  |  cost %s\n", name, judgeCost(s.Role, s.Cost))
+		fmt.Fprintf(w, "Judge:    %s · %s  |  cost %s\n", judgeName(s.Run), s.JudgeHarness, judgeCost(s.Role, s.Cost))
 	}
 	fmt.Fprintf(w, "Summary:  pass %d/%d (%.0f%%)  |  score %.1f  |  cost %s  |  avg wall %.1fs  |  tokens %s (%s in / %s out)\n",
-		s.Passes, s.ValidTrials, s.PassRate*100, s.MeanScore, money(s.TotalCostUSD)+inclJudge(s.CostIncludesJudge), float64(s.AvgWallMS)/1000,
+		s.Passes, s.ValidTrials, s.PassRate*100, s.MeanScore, money(s.TotalCostUSD), float64(s.AvgWallMS)/1000,
 		formatTokens(s.TotalTokens), formatTokens(s.TotalInputTokens), formatTokens(s.TotalOutputTokens))
 	fmt.Fprintf(w, "Activity: %s  |  %s\n\n", strings.Join(activity(d.Totals), "  |  "), reportedModel(s.Harness, d.Trials))
 
@@ -86,7 +80,7 @@ func WriteRunDetail(w io.Writer, d store.RunDetail) {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%.1f\t%s\t%s\t%s\t%.1fs\t%s\n",
 			icon, c.CaseID, c.Passes, c.ValidTrials, c.MeanScore,
-			money(c.TotalCostUSD)+inclJudge(c.CostIncludesJudge), cmp.Or(judgeCost(s.Role, c.Cost), "-"), formatTokens(c.TotalTokens), float64(c.AvgWallMS)/1000, truncate(c.Summary, 72))
+			money(c.TotalCostUSD), cmp.Or(judgeCost(s.Role, c.Cost), "-"), formatTokens(c.TotalTokens), float64(c.AvgWallMS)/1000, truncate(c.Summary, 72))
 	}
 	tw.Flush()
 }
@@ -110,7 +104,7 @@ func WriteRunDiff(w io.Writer, d store.RunDiff) {
 		fmt.Fprintf(w, "  Prompt: %s (%s) -> %s (%s)\n", d.Base.PromptName, shortHash(d.Base.PromptHash), d.Cand.PromptName, shortHash(d.Cand.PromptHash))
 	}
 	fmt.Fprintf(w, "  Delta: score %+.1f  |  pass %+.0f%%  |  cost %s  |  tokens %s  |  avg wall %+.1fs  (across %d shared cases)\n",
-		d.ScoreDelta, d.PassRateDelta*100, signedMoney(d.CostDeltaUSD)+inclJudge(d.CostIncludesJudge), signedTokens(d.TokensDelta), float64(d.WallMSDelta)/1000, len(d.Cases))
+		d.ScoreDelta, d.PassRateDelta*100, signedMoney(d.CostDeltaUSD), signedTokens(d.TokensDelta), float64(d.WallMSDelta)/1000, len(d.Cases))
 	if len(d.OnlyInBase) > 0 {
 		fmt.Fprintf(w, "  Only in base: %s\n", strings.Join(d.OnlyInBase, ", "))
 	}
@@ -133,7 +127,7 @@ func WriteRunDiff(w io.Writer, d store.RunDiff) {
 			icon, c.Status, c.CaseID,
 			c.BaseScore, c.BasePasses, c.BaseValid,
 			c.CandScore, c.CandPasses, c.CandValid,
-			c.ScoreDelta, signedTokens(c.TokensDelta), signedMoney(c.CostDeltaUSD)+inclJudge(c.CostIncludesJudge))
+			c.ScoreDelta, signedTokens(c.TokensDelta), signedMoney(c.CostDeltaUSD))
 	}
 	tw.Flush()
 

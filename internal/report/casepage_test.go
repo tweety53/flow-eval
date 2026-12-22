@@ -66,9 +66,7 @@ func caseServer(t *testing.T) http.Handler {
 	} {
 		run := store.Run{ID: r.id, LaunchID: r.launch, Harness: r.harness, Model: r.model, Effort: r.effort, Role: r.role, FlowRole: r.flowRole,
 			K: 1, StartedAt: _day.AddDate(0, 0, i), JudgeModel: "sonnet", JudgeEffort: "low"}
-		if err := st.CreateRun(t.Context(), run); err != nil {
-			t.Fatal(err)
-		}
+		createRun(t, st, run)
 		tr := store.Trial{RunID: r.id, CaseID: r.caseID, TrialNum: 1, Passed: r.passed, CostUSD: 0.2, WallMS: 9000, InputTokens: 10, OutputTokens: 5,
 			JudgeCostUSD: 0.014, Summary: "judge says", DetailsJSON: `{"matched":[],"missed":["D1"],"false_positives":["<i>wrong</i>"]}`,
 			Output: `{"defects":[{"file":"x.go","line":3,"severity":"minor","summary":"naming"}]}`}
@@ -290,8 +288,6 @@ func TestFacts_KeepUnknownApartFromZero(t *testing.T) {
 	unknown.JudgeCostUnknown = true
 	paidJudge := store.Trial{InfraError: true}
 	paidJudge.JudgeCostUSD = 0.04
-	sum := store.Trial{CostUSD: 1}
-	sum.CostIncludesJudge = true
 	partly := known
 	partly.CachedTokens = new(int64(1500))
 	agy := detailOf(reporting(known, "neon"), reporting(known, "neon"), reporting(known, "helium"))
@@ -309,9 +305,7 @@ func TestFacts_KeepUnknownApartFromZero(t *testing.T) {
 		{"the judge of the graded trials", judgeFact(detail(cut, known)), fact{Value: "$0.020"}},
 		{"a failed judge", judgeFact(detail(unknown)), fact{Note: "not recorded"}},
 		{"a grading that failed but cost", judgeFact(detail(paidJudge)), fact{Value: "$0.040"}},
-		{"a judge within the price", judgeFact(detail(sum)), fact{Note: "not recorded"}},
-		{"a price with the judge", priceFact(detail(sum)), fact{Value: "$1.000", Note: "incl. judge"}},
-		{"a price without", priceFact(detail(known)), fact{Value: "$0.000"}},
+		{"a price", priceFact(detail(known)), fact{Value: "$0.000"}},
 		{"tokens with a part", tokensFact([]store.Trial{partly}, input, cached, "cached"), fact{Value: "2.0k", Note: "1.5k cached"}},
 		{"tokens with a part of some", tokensFact([]store.Trial{partly, known}, input, cached, "cached"), fact{Value: "2.0k", Note: "cached not recorded"}},
 		{"agy repeats the name", modelFact(agy), fact{Note: "neon, helium, name as passed"}},
@@ -360,7 +354,7 @@ func casePageOf(t *testing.T, role, model string, launches ...store.Launch) case
 	t.Helper()
 	for _, l := range launches {
 		for i := range l.Runs {
-			l.Runs[i].Role = role
+			l.Runs[i].Role, l.Runs[i].PromptName = role, "prompts/"+role+".md"
 		}
 	}
 	options := optionsOf(launches)
@@ -444,26 +438,24 @@ func TestCaseRows_CompareOneSideOverScoredRuns(t *testing.T) {
 }
 
 func TestCasePage_SaysWhosePriceItShows(t *testing.T) {
-	apart, sum := trial("a", 0), trial("a", 0)
-	apart.JudgeCostUSD = 0.5
-	sum.CostIncludesJudge = true
+	judged := trial("a", 0)
+	judged.JudgeCostUSD = 0.5
 	for _, tc := range []struct {
 		name, role string
 		trial      store.Trial
-		note, row  string
-		tip        string
+		note       string
 	}{
-		{"apart", "review", apart, "Price leaves out the judge.", "", "1 Dec 09:00, sonnet low | $1.00 per trial"},
-		{"only the sum", "review", sum, judgeNote(true), "incl. judge", "1 Dec 09:00, sonnet low | $1.00 per trial incl. judge"},
-		{"no judge", "visual", trial("a", 0), "", "", "1 Dec 09:00, sonnet low | $1.00 per trial"},
+		{"judged", "review", judged, "Price leaves out the judge."},
+		{"no judge", "visual", trial("a", 0), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			page := casePageOf(t, tc.role, "", visualRun("1", "sonnet", 0, "", tc.trial))
-			if row := page.Rows[0].Results[noFlow]; page.Judge != tc.note || row.Judge != tc.row || row.Explainable {
-				t.Errorf("note %q, row %+v, want %q and %q without the explanation", page.Judge, row, tc.note, tc.row)
+			if row := page.Rows[0].Results[noFlow]; page.Judge != tc.note || row.Judge != "" || row.Explainable {
+				t.Errorf("note %q, row %+v, want %q and neither the judge's price nor the explanation", page.Judge, row, tc.note)
 			}
-			if got := tips(page.Charts[noFlow].Panels[pricing]); !slices.Equal(got, []string{tc.tip}) {
-				t.Errorf("tooltip = %q, want %q", got, tc.tip)
+			want := []string{"1 Dec 09:00, sonnet low | $1.00 per trial"}
+			if got := tips(page.Charts[noFlow].Panels[pricing]); !slices.Equal(got, want) {
+				t.Errorf("tooltip = %q, want %q", got, want)
 			}
 		})
 	}

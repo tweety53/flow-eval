@@ -73,13 +73,8 @@ type cell struct {
 	pastScores []string
 }
 
-// costPerTrial returns the average price of a trial and of its judge.
-func (c *cell) costPerTrial() (float64, store.Cost) {
-	n := float64(c.trials)
-	judge := c.judge
-	judge.JudgeCostUSD /= n
-	return c.cost / n, judge
-}
+// costPerTrial returns the average price of a trial, without its judge's.
+func (c *cell) costPerTrial() float64 { return c.cost / float64(c.trials) }
 
 // launch is one row of the history: every run one `run` command recorded for one case kind.
 type launch struct {
@@ -323,24 +318,21 @@ func (h *health) share(want func(resultKey) bool) (percent float64, ok bool) {
 	return 100 * float64(passed) / float64(n), true
 }
 
-// spend averages what one trial of each wanted result took. withJudge is set when a price holds the
-// judge's too.
-func (h *health) spend(want func(resultKey) bool) (usd, sec float64, withJudge bool) {
+// spend averages what one trial of each wanted result took.
+func (h *health) spend(want func(resultKey) bool) (usd, sec float64) {
 	n := 0
 	for k, c := range h.latest {
 		if !want(k) {
 			continue
 		}
 		n++
-		cost, judge := c.costPerTrial()
-		usd += cost
+		usd += c.costPerTrial()
 		sec += c.sec
-		withJudge = withJudge || judge.CostIncludesJudge
 	}
 	if n == 0 {
-		return 0, 0, false
+		return 0, 0
 	}
-	return usd / float64(n), sec / float64(n), withJudge
+	return usd / float64(n), sec / float64(n)
 }
 
 // modelLabel joins model and effort, unless the model name already ends in the effort.

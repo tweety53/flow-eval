@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"fmt"
 	"html"
 	"math"
@@ -25,9 +26,20 @@ var _day = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 func visualRun(id, model string, days int, flowRole string, trials ...store.Trial) store.Launch {
 	at := _day.AddDate(0, 0, days)
 	return store.Launch{ID: id, Runs: []store.LaunchRun{{
-		Run:    store.Run{ID: id, Role: "visual", FlowRole: flowRole, Model: model, Effort: "low", StartedAt: at, FinishedAt: at},
+		Run:    store.Run{ID: id, Role: "visual", FlowRole: flowRole, PromptName: "prompts/visual.md", Model: model, Effort: "low", StartedAt: at, FinishedAt: at},
 		Trials: trials,
 	}}}
+}
+
+// createRun stores r as a stock run of a generic case and a launch of its own, unless r says otherwise.
+func createRun(t *testing.T, st *store.Store, r store.Run) {
+	t.Helper()
+	r.CaseKind = cmp.Or(r.CaseKind, "generic")
+	r.LaunchID = cmp.Or(r.LaunchID, r.ID)
+	r.PromptName = cmp.Or(r.PromptName, "prompts/"+r.Role+".md")
+	if err := st.CreateRun(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func trial(id string, score float64) store.Trial {
@@ -227,9 +239,7 @@ func TestHistoryPages_KeepKindsApart(t *testing.T) {
 		{ID: "g", LaunchID: "G", CaseKind: "generic", Role: "visual"},
 	} {
 		r.Model, r.Effort, r.K, r.StartedAt = "sonnet", "low", 1, _day
-		if err := st.CreateRun(t.Context(), r); err != nil {
-			t.Fatal(err)
-		}
+		createRun(t, st, r)
 		tr := store.Trial{RunID: r.ID, CaseID: "p1", TrialNum: 1, Summary: "<b>missed</b> it"}
 		if err := st.RecordTrial(t.Context(), tr); err != nil {
 			t.Fatal(err)
@@ -430,16 +440,6 @@ func TestSuiteChart_KeepsEachModelsAndSidesSpendingApart(t *testing.T) {
 	}
 }
 
-func TestJudgeNote(t *testing.T) {
-	for withJudge, want := range map[bool]string{
-		false: "Price leaves out the judge.", true: "Price leaves out the judge, except where only the sum was recorded.",
-	} {
-		if got := judgeNote(withJudge); got != want {
-			t.Errorf("judgeNote(%t) = %q, want %q", withJudge, got, want)
-		}
-	}
-}
-
 func TestHeadline(t *testing.T) {
 	page := pageOf("",
 		visualRun("1", "m", 0, "", trial("a", 100), trial("b", 100)),
@@ -565,7 +565,6 @@ func tips(p panelView) []string {
 func TestSuiteChart_ShowsPriceAndTimePerCase(t *testing.T) {
 	dear, quick := trial("a", 100), trial("b", 100)
 	dear.CostUSD, dear.WallMS = 3, 30_000
-	quick.CostIncludesJudge = true
 	launches := []store.Launch{
 		visualRun("1", "m", 0, "", dear, dear, trial("b", 100)), // two trials of a cost no more per case
 		visualRun("2", "m", 1, "", quick),
@@ -579,14 +578,14 @@ func TestSuiteChart_ShowsPriceAndTimePerCase(t *testing.T) {
 		t.Fatalf("panels = %q, want %q", names, want)
 	}
 	for m, want := range map[int][]string{
-		pricing: {"1 Dec 09:00, m low | $2.00 per case", "2 Dec 09:00, m low | $2.00 per case incl. judge"},
+		pricing: {"1 Dec 09:00, m low | $2.00 per case", "2 Dec 09:00, m low | $2.00 per case"},
 		timing:  {"1 Dec 09:00, m low | 20 s per case", "2 Dec 09:00, m low | 20 s per case"},
 	} {
 		if got := tips(page.Charts[noFlow].Panels[m]); !slices.Equal(got, want) {
 			t.Errorf("%s tooltips = %q, want %q", names[m], got, want)
 		}
 	}
-	if page.Judge != judgeNote(true) {
+	if page.Judge != "Price leaves out the judge." {
 		t.Errorf("judge note = %q", page.Judge)
 	}
 	if total := pageOf("", launches...); len(total.Charts) != 1 || len(total.Charts[0].Panels) != 1 || total.Judge != "" {
@@ -663,9 +662,7 @@ func TestComparePage_PicksRuns(t *testing.T) {
 		{ID: "Lv", LaunchID: "L", Role: "visual"}, {ID: "Lvf", LaunchID: "L", Role: "visual", FlowRole: "visual-verify"},
 	} {
 		r.Harness, r.Model, r.Effort, r.K, r.StartedAt = "agy", "m", "low", 1, _day.Add(time.Duration(i)*time.Minute)
-		if err := st.CreateRun(t.Context(), r); err != nil {
-			t.Fatal(err)
-		}
+		createRun(t, st, r)
 	}
 	h := NewHandler(st, t.TempDir())
 	check := func(name, path, wantBase, wantCand string) {
@@ -712,9 +709,7 @@ func TestComparePage_ListsAPickedRunHoweverOld(t *testing.T) {
 		t.Helper()
 		r := store.Run{ID: id, Role: role, Harness: "agy", Model: "m", Effort: "low", K: 1,
 			StartedAt: _day.Add(time.Duration(minute) * time.Minute)}
-		if err := st.CreateRun(t.Context(), r); err != nil {
-			t.Fatal(err)
-		}
+		createRun(t, st, r)
 	}
 	create("old1", "impl", 0)
 	create("old2", "impl", 1)

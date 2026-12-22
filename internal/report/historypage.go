@@ -81,7 +81,7 @@ type laneView struct {
 	Text                    string // shown when nothing got worse, better, or stayed unscored
 	Seconds                 string // average per scored case
 	Price                   string
-	Judge                   string // the judge's price, or a note that Price holds it
+	Judge                   string // the judge's price, which Price leaves out
 	Drift                   string
 	Activity                []string // what the agent did, in all trials
 }
@@ -166,7 +166,6 @@ func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, options [
 	h := newHealth(all)
 	total := chartLine{color: "var(--accent)"}
 	lines := map[string]*[sides][metrics]chartLine{}
-	withJudge := false
 	var shares []float64
 	for i, l := range launches {
 		if !l.health {
@@ -196,11 +195,10 @@ func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, options [
 			if lines[l.series] == nil {
 				lines[l.series] = &[sides][metrics]chartLine{}
 			}
-			usd, sec, judged := h.spend(own)
-			withJudge = withJudge || judged
+			usd, sec := h.spend(own)
 			for m, point := range [metrics]chartPoint{
 				passing: {i, value, passTip(value, l.moved(p.Suite, side))},
-				pricing: {i, usd, tip(price(usd) + " per case" + inclJudge(judged))},
+				pricing: {i, usd, tip(price(usd) + " per case")},
 				timing:  {i, sec, tip(seconds(sec) + " per case")},
 			} {
 				line := &lines[l.series][side][m]
@@ -251,7 +249,7 @@ func (p *historyPage) fillHealth(all []cases.Case, launches []*launch, options [
 		}
 	}
 	p.Charts = drawSides(launches, drawn, "case", 136)
-	p.Judge = judgeNote(withJudge)
+	p.Judge = _judgeNote
 }
 
 // newHead sums up the shares passing after each run, of which there is at least one.
@@ -267,14 +265,6 @@ func newHead(shares []float64) *headView {
 // lineName shortens a model for a chart's end label.
 func lineName(model string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(model, "gemini-4-"), "claude-")
-}
-
-// judgeNote says whose price a chart shows.
-func judgeNote(withJudge bool) string {
-	if withJudge {
-		return "Price leaves out the judge, except where only the sum was recorded."
-	}
-	return "Price leaves out the judge."
 }
 
 func (l *launch) scoredIn(suite string, side int) bool {
@@ -415,7 +405,7 @@ func (l *launch) lane(suite string, side int) laneView {
 		v.Seconds = seconds(sec / float64(v.Scored))
 	}
 	v.Price = price(cost)
-	v.Judge = judgeLine(judge, "incl. judge, price "+_notRecorded)
+	v.Judge = judgeLine(judge)
 	v.Drift = drift(cells)
 	v.Activity = activity(trace.Sum(totals))
 	return v
@@ -425,7 +415,7 @@ func newResult(c *cell, caseID string) *resultView {
 	v := &resultView{
 		Status: _statusNames[c.status], Score: fmt.Sprintf("%.0f", c.score), Pass: c.pass,
 		Seconds: seconds(c.sec), Price: price(c.cost), Drift: drift([]*cell{c}),
-		Judge: judgeLine(c.judge, "incl. judge"),
+		Judge: judgeLine(c.judge),
 		RunID: c.runID, CaseID: caseID,
 		Explainable: !c.pass || c.status == statusWorse,
 	}
@@ -441,29 +431,23 @@ func newResult(c *cell, caseID string) *resultView {
 
 // drift names a time or price change of _driftPercent or more, over the cells that are scored and
 // have an earlier scored result. Price is compared per trial, so another -k is not a change, and
-// without the judge's unless one of the results recorded only their sum.
+// without the judge's.
 func drift(cells []*cell) string {
 	var sec, secBefore, cost, costBefore float64
-	var judge, judgeBefore store.Cost
 	for _, c := range cells {
 		if !c.scored || c.prev == nil {
 			continue
 		}
 		sec += c.sec
 		secBefore += c.prev.sec
-		usd, j := c.costPerTrial()
-		cost += usd
-		judge.Add(j)
-		usd, j = c.prev.costPerTrial()
-		costBefore += usd
-		judgeBefore.Add(j)
+		cost += c.costPerTrial()
+		costBefore += c.prev.costPerTrial()
 	}
-	costBefore, cost, withJudge := store.ComparableCosts(costBefore, judgeBefore, cost, judge)
 	var out []string
 	for _, m := range []struct {
 		now, before float64
 		up, down    string
-	}{{sec, secBefore, "slower", "faster"}, {cost, costBefore, "costlier" + inclJudge(withJudge), "cheaper" + inclJudge(withJudge)}} {
+	}{{sec, secBefore, "slower", "faster"}, {cost, costBefore, "costlier", "cheaper"}} {
 		if m.before == 0 {
 			continue
 		}

@@ -37,9 +37,9 @@ func DefaultFlowRole(role string) string {
 const _flowPrefix = "agents@"
 
 // IsCustom reports whether name, a Resolved.Name stored for a run of role, came from a custom path
-// rather than the basic or a /flow prompt. A run stored without a name is not custom.
+// rather than the basic or a /flow prompt.
 func IsCustom(role, name string) bool {
-	return name != "" && !strings.HasPrefix(name, _flowPrefix) && name != filepath.Join("prompts", role+".md")
+	return !strings.HasPrefix(name, _flowPrefix) && name != filepath.Join("prompts", role+".md")
 }
 
 // Resolve captures the prompt text at run time:

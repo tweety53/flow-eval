@@ -226,11 +226,7 @@ func timeFact(d store.RunDetail) fact {
 }
 
 func priceFact(d store.RunDetail) fact {
-	f := fact{Value: finePrice(mean(d.Trials, func(t store.Trial) float64 { return t.CostUSD }))}
-	if slices.ContainsFunc(d.Trials, func(t store.Trial) bool { return t.CostIncludesJudge }) {
-		f.Note = strings.TrimSpace(_inclJudge)
-	}
-	return f
+	return fact{Value: finePrice(mean(d.Trials, func(t store.Trial) float64 { return t.CostUSD }))}
 }
 
 // judgeFact is the judge's price per judged trial. A trial that failed before grading had no judge.
@@ -241,14 +237,13 @@ func judgeFact(d store.RunDetail) fact {
 	if len(judged) == 0 {
 		return fact{Note: "not judged"}
 	}
-	if slices.ContainsFunc(judged, func(t store.Trial) bool { return t.CostIncludesJudge || t.JudgeCostUnknown }) {
+	if slices.ContainsFunc(judged, func(t store.Trial) bool { return t.JudgeCostUnknown }) {
 		return fact{Note: _notRecorded}
 	}
-	f := fact{Value: finePrice(mean(judged, func(t store.Trial) float64 { return t.JudgeCostUSD }))}
-	if d.Summary.JudgeModel != "" {
-		f.Note = modelOption{family: d.Summary.JudgeModel, effort: d.Summary.JudgeEffort}.label()
+	return fact{
+		Value: finePrice(mean(judged, func(t store.Trial) float64 { return t.JudgeCostUSD })),
+		Note:  modelOption{family: d.Summary.JudgeModel, effort: d.Summary.JudgeEffort}.label(),
 	}
-	return f
 }
 
 func callsFact(d store.RunDetail) fact {

@@ -25,7 +25,7 @@ import (
 
 // Config configures one eval run.
 type Config struct {
-	CaseKind   string // generic or prod; empty means generic
+	CaseKind   string // generic or prod
 	SuiteCases int    // cases the suite holds, of which Cases may be a selection
 	Role       string
 	FlowRole   string
@@ -34,7 +34,6 @@ type Config struct {
 	Effort     string
 	PromptName string
 	PromptText string
-	PromptPath string // optional fallback when PromptText is empty
 	K          int
 	Parallel   int
 	Timeout    time.Duration
@@ -111,23 +110,11 @@ func prepare(cfg Config, launchID string, started time.Time, n int) (*prepared, 
 		return nil, fmt.Errorf("no cases selected for role %s", cfg.Role)
 	}
 
-	promptName := cfg.PromptName
-	promptText := cfg.PromptText
-	if promptText == "" {
-		raw, err := os.ReadFile(cfg.PromptPath)
-		if err != nil {
-			return nil, fmt.Errorf("read prompt %s: %w", cfg.PromptPath, err)
-		}
-		promptText = string(raw)
-		if promptName == "" {
-			promptName = cfg.PromptPath
-		}
-	}
-	tmpl, err := template.New("prompt").Parse(promptText)
+	tmpl, err := template.New("prompt").Parse(cfg.PromptText)
 	if err != nil {
-		return nil, fmt.Errorf("parse prompt template %s: %w", promptName, err)
+		return nil, fmt.Errorf("parse prompt template %s: %w", cfg.PromptName, err)
 	}
-	sum := sha256.Sum256([]byte(promptText))
+	sum := sha256.Sum256([]byte(cfg.PromptText))
 
 	stamp, suffix, _ := strings.Cut(launchID, "-")
 	var requested []string
@@ -145,9 +132,9 @@ func prepare(cfg Config, launchID string, started time.Time, n int) (*prepared, 
 		Harness:        cfg.Harness.Name(),
 		Model:          cfg.Model,
 		Effort:         cfg.Effort,
-		PromptName:     promptName,
+		PromptName:     cfg.PromptName,
 		PromptHash:     hex.EncodeToString(sum[:]),
-		PromptText:     promptText,
+		PromptText:     cfg.PromptText,
 		K:              cfg.K,
 		StartedAt:      started,
 		Notes:          cfg.Notes,

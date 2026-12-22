@@ -298,9 +298,7 @@ func (p *casePage) fillRows(runs []*caseRun, key caseKey) {
 			row.Results[side] = newResult(c, key.id)
 			// The expanded run holds the reason and the judge's price.
 			row.Results[side].Explainable = false
-			if !c.judge.CostIncludesJudge {
-				row.Results[side].Judge = ""
-			}
+			row.Results[side].Judge = ""
 		}
 		p.Rows = append(p.Rows, row)
 	}
@@ -369,7 +367,6 @@ func (p *casePage) fillCharts(runs []*caseRun, options []modelOption, picked *mo
 
 	var launches []*launch
 	var shares []float64
-	withJudge := false
 	for i, r := range runs {
 		launches = append(launches, r.launch)
 		if !r.health {
@@ -387,12 +384,11 @@ func (p *casePage) fillCharts(runs []*caseRun, options []modelOption, picked *mo
 				window := &windows[o][side]
 				window.add(trials)
 				percent, _ := share(window)
-				usd, sec, judged := averageSpend(trials)
-				withJudge = withJudge || judged
+				usd, sec := averageSpend(trials)
 				tip := func(text string) string { return fmt.Sprintf("%s, %s\n%s", shortTime(r.when), o.row(), text) }
 				for m, point := range [metrics]chartPoint{
 					passing: {i, percent, tip(fmt.Sprintf("%d of last %s passed", window.passed(), plural(len(window.passes), "trial")))},
-					pricing: {i, usd, tip(price(usd) + " per trial" + inclJudge(judged))},
+					pricing: {i, usd, tip(price(usd) + " per trial")},
 					timing:  {i, sec, tip(seconds(sec) + " per trial")},
 				} {
 					line := &lines[o][side][m]
@@ -429,20 +425,18 @@ func (p *casePage) fillCharts(runs []*caseRun, options []modelOption, picked *mo
 	}
 	p.Charts = drawSides(launches, out, "trial", 142)
 	if p.Case.Role == _judgeRole {
-		p.Judge = judgeNote(withJudge)
+		p.Judge = _judgeNote
 	}
 }
 
-// averageSpend averages what trials, of which there is at least one, cost and took. withJudge is set
-// when a price holds the judge's too.
-func averageSpend(trials []caseTrial) (usd, sec float64, withJudge bool) {
+// averageSpend averages what trials, of which there is at least one, cost and took.
+func averageSpend(trials []caseTrial) (usd, sec float64) {
 	for _, t := range trials {
 		usd += t.CostUSD
 		sec += float64(t.WallMS) / 1000
-		withJudge = withJudge || t.CostIncludesJudge
 	}
 	n := float64(len(trials))
-	return usd / n, sec / n, withJudge
+	return usd / n, sec / n
 }
 
 var caseTmpl = template.Must(template.Must(_sharedTmpl.Clone()).New("case").Funcs(template.FuncMap{

@@ -37,10 +37,10 @@ type Harness interface {
 	Run(ctx context.Context, req Request) (Response, error)
 }
 
-// New returns the named harness adapter ("claude" or "agy"; "claude-code" is accepted as an alias for "claude").
+// New returns the named harness adapter ("claude" or "agy").
 func New(name string) (Harness, error) {
 	switch name {
-	case "claude", "claude-code":
+	case "claude":
 		return Claude{}, nil
 	case "agy":
 		return Agy{}, nil

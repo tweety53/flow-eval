@@ -1,10 +1,12 @@
 package store
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
-	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -27,11 +29,11 @@ func TestStoreLifecycleAndDiff(t *testing.T) {
 
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	baseRun := Run{
-		ID: "run-base", Role: "review", Harness: "claude-code", Model: "sonnet", Effort: "low",
+		ID: "run-base", Role: "review", Harness: "claude", Model: "sonnet", Effort: "low",
 		PromptName: "prompts/review.md", PromptHash: "abc123", K: 2, StartedAt: now,
 	}
 	candRun := Run{
-		ID: "run-cand", Role: "review", Harness: "claude-code", Model: "haiku", Effort: "low",
+		ID: "run-cand", Role: "review", Harness: "claude", Model: "haiku", Effort: "low",
 		PromptName: "prompts/review.md", PromptHash: "abc123", K: 2, StartedAt: now.Add(time.Minute),
 	}
 	if err := st.CreateRun(ctx, baseRun); err != nil {
@@ -133,6 +135,7 @@ func seedRuns(t *testing.T, st *Store, runs []Run, caseIDs ...string) {
 	t.Helper()
 	for i, r := range runs {
 		r.Harness, r.Model, r.Effort, r.K = "claude", "sonnet", "low", 1
+		r.CaseKind, r.LaunchID = cmp.Or(r.CaseKind, "generic"), cmp.Or(r.LaunchID, r.ID)
 		if r.StartedAt.IsZero() {
 			r.StartedAt = time.Date(2026, 12, 22, 10, i, 0, 0, time.UTC)
 		}
@@ -217,50 +220,10 @@ func TestHistory_GroupsRunsIntoLaunchesOfOneKind(t *testing.T) {
 	}
 }
 
-// _oldSchema is the runs and baselines layout before case kinds and launches.
-// Open has always put its databases in WAL mode.
-const _oldSchema = `
-PRAGMA journal_mode=WAL;
-CREATE TABLE runs (id TEXT PRIMARY KEY, role TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL,
-	effort TEXT NOT NULL, prompt_name TEXT NOT NULL DEFAULT '', prompt_hash TEXT NOT NULL DEFAULT '',
-	k INTEGER NOT NULL, started_at TEXT NOT NULL, finished_at TEXT NOT NULL DEFAULT '',
-	notes TEXT NOT NULL DEFAULT '', flow_role TEXT NOT NULL DEFAULT '', prompt_text TEXT NOT NULL DEFAULT '');
-CREATE TABLE baselines (role TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, set_at TEXT NOT NULL);
-INSERT INTO runs (id, role, flow_role, harness, model, effort, k, started_at) VALUES
-	('neon-review', 'review', '', 'agy', 'neon', 'low', 1, '2026-12-22T10:04:13Z'),
-	('neon-visual', 'visual', '', 'agy', 'neon', 'low', 1, '2026-12-22T10:04:38Z'),
-	('carbon-review', 'review', '', 'agy', 'carbon', 'low', 1, '2026-12-22T10:05:36Z'),
-	('neon-impl', 'impl', '', 'agy', 'neon', 'low', 1, '2026-12-22T10:08:54Z'),
-	('neon-review-again', 'review', '', 'agy', 'neon', 'low', 1, '2026-12-22T10:09:30Z'),
-	('neon-flow', 'review', 'review-primary', 'agy', 'neon', 'low', 1, '2026-12-22T11:01:59Z'),
-	('gap-review', 'review', '', 'agy', 'gap', 'low', 1, '2026-12-22T12:00:00Z'),
-	('gap-impl', 'impl', '', 'agy', 'gap', 'low', 1, '2026-12-22T12:10:00Z'),
-	('gap-visual', 'visual', '', 'agy', 'gap', 'low', 1, '2026-12-22T12:10:01Z'),
-	('side-basic', 'review', '', 'agy', 'side', 'low', 1, '2026-12-22T13:00:00Z'),
-	('side-flow', 'impl', 'implementer', 'agy', 'side', 'low', 1, '2026-12-22T13:01:00Z');
-INSERT INTO baselines VALUES ('review', 'neon-review', '2026-12-22T10:05:36Z');`
-
-// writeOldDB creates a database in the old layout and returns its path.
-func writeOldDB(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "eval.db")
-	old, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := old.Exec(_oldSchema); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func TestOpen_MigratesOnceWhenOpenedConcurrently(t *testing.T) {
+func TestOpen_CreatesOnceWhenOpenedConcurrently(t *testing.T) {
 	const databases, openers = 10, 6
 	for range databases {
-		path := writeOldDB(t)
+		path := filepath.Join(t.TempDir(), "eval.db")
 		start, errs := make(chan struct{}), make(chan error)
 		for range openers {
 			go func() {
@@ -278,6 +241,61 @@ func TestOpen_MigratesOnceWhenOpenedConcurrently(t *testing.T) {
 				t.Error(err)
 			}
 		}
+	}
+}
+
+func TestOpen_RefusesADatabaseOfAnotherSchema(t *testing.T) {
+	for name, ddl := range map[string]string{
+		"another version": `CREATE TABLE runs (id TEXT PRIMARY KEY); PRAGMA user_version = 4;`,
+		"no version":      `CREATE TABLE notes (id TEXT PRIMARY KEY);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "eval.db")
+			other, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := other.Exec(ddl); err != nil {
+				t.Fatal(err)
+			}
+			if err := other.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := Open(path)
+			if err == nil {
+				st.Close()
+			}
+			if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), path) {
+				t.Errorf("err = %v, want ErrSchema naming the file", err)
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+				t.Errorf("the refused database was changed, %v", err)
+			}
+		})
+	}
+}
+
+func TestOpen_KeepsWhatWasRecorded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "eval.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRuns(t, st, []Run{{ID: "kept", Role: "impl"}}, "c")
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if d, err := st.GetRun(t.Context(), "kept"); err != nil || len(d.Trials) != 1 {
+		t.Errorf("run = %+v, %v, want it kept with its trial", d, err)
 	}
 }
 
@@ -332,210 +350,10 @@ func TestReportedModels_ListsEachOnceInOrderOfItsFirstRun(t *testing.T) {
 	}
 }
 
-func TestOpen_DropsBaselinesOfAVersion3Database(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "eval.db")
-	st, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedRuns(t, st, []Run{{ID: "kept", Role: "impl"}}, "c")
-	if _, err := st.db.Exec(`
-		CREATE TABLE baselines (case_kind TEXT NOT NULL, role TEXT NOT NULL,
-			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, set_at TEXT NOT NULL, PRIMARY KEY (case_kind, role));
-		INSERT INTO baselines VALUES ('generic', 'impl', 'kept', '2026-12-22T10:05:36Z');
-		PRAGMA user_version = 3;`); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	st, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	var left int
-	if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'baselines'`).Scan(&left); err != nil || left != 0 {
-		t.Errorf("%d baselines tables left, %v", left, err)
-	}
-	if d, err := st.GetRun(t.Context(), "kept"); err != nil || len(d.Trials) != 1 {
-		t.Errorf("run = %+v, %v, want it kept with its trial", d, err)
-	}
-}
-
-func TestOpen_MigratesOldRunsToGenericLaunches(t *testing.T) {
-	path := writeOldDB(t)
-	for range 2 { // the second open must change nothing
-		st, err := Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		launches, err := st.History(t.Context(), HistoryFilter{Kind: "generic", Limit: 10})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for _, l := range launches {
-			var ids []string
-			for _, r := range l.Runs {
-				ids = append(ids, r.ID)
-			}
-			got = append(got, strings.Join(ids, "+"))
-		}
-		want := []string{"neon-review+neon-visual+neon-impl", "carbon-review", "neon-review-again", "neon-flow",
-			"gap-review+gap-impl", "gap-visual", "side-basic", "side-flow"}
-		if !slices.Equal(got, want) {
-			t.Errorf("launches = %q, want %q", got, want)
-		}
-		var left int
-		if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'baselines'`).Scan(&left); err != nil || left != 0 {
-			t.Errorf("%d baselines tables left, %v", left, err)
-		}
-		if err := st.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// _oldTrials is the trials layout, with rows, from before the judge's price was kept apart.
-const _oldTrials = `
-CREATE TABLE trials (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-	case_id TEXT NOT NULL, trial_num INTEGER NOT NULL, passed INTEGER NOT NULL, score REAL NOT NULL, cost_usd REAL NOT NULL,
-	wall_ms INTEGER NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, infra_error INTEGER NOT NULL,
-	error TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', details_json TEXT NOT NULL DEFAULT '',
-	output TEXT NOT NULL DEFAULT '', diff_patch TEXT NOT NULL DEFAULT '', verify_log TEXT NOT NULL DEFAULT '',
-	UNIQUE(run_id, case_id, trial_num));
-INSERT INTO trials (run_id, case_id, trial_num, passed, score, cost_usd, wall_ms, input_tokens, output_tokens, infra_error, error) VALUES
-	('neon-review', 'graded', 1, 1, 100, 0.5, 1, 1, 1, 0, ''),
-	('neon-review', 'judge-failed', 1, 0, 0, 0.5, 1, 1, 1, 1, 'grade: parse judge json'),
-	('neon-review', 'model-failed', 1, 0, 0, 0.5, 1, 1, 1, 1, 'claude: exit status 1'),
-	('neon-impl', 'impl', 1, 1, 100, 0.5, 1, 1, 1, 0, '');`
-
-func TestOpen_MarksOldReviewCostsAsHoldingTheJudges(t *testing.T) {
-	path := writeOldDB(t)
-	old, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := old.Exec(_oldTrials); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 { // the second open must change nothing
-		st, err := Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := map[string]bool{}
-		for _, id := range []string{"neon-review", "neon-impl"} {
-			d, err := st.GetRun(t.Context(), id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, tr := range d.Trials {
-				got[tr.CaseID] = tr.CostIncludesJudge
-				if tr.CostUSD != 0.5 {
-					t.Errorf("%s: cost = %v, want it untouched", tr.CaseID, tr.CostUSD)
-				}
-			}
-			if want := id == "neon-review"; d.Summary.CostIncludesJudge != want {
-				t.Errorf("%s: total includes the judge = %v, want %v", id, d.Summary.CostIncludesJudge, want)
-			}
-		}
-		want := map[string]bool{"graded": true, "judge-failed": true, "model-failed": false, "impl": false}
-		if !maps.Equal(got, want) {
-			t.Errorf("costs including the judge = %v, want %v", got, want)
-		}
-		// A run recorded after the migration keeps the two apart, whatever the next Open does.
-		if err := st.RecordTrial(t.Context(), Trial{RunID: "carbon-review", CaseID: "new", TrialNum: 1, CostUSD: 0.3, JudgeCostUSD: 0.1}); err != nil {
-			t.Fatal(err)
-		}
-		if d, err := st.GetRun(t.Context(), "carbon-review"); err != nil || d.Summary.CostIncludesJudge || d.Summary.JudgeCostUSD != 0.1 {
-			t.Errorf("new review = %+v, %v, want a judge's cost of 0.1", d.Summary.Cost, err)
-		}
-		if err := st.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func TestDiffRuns_ComparesCostsOnTheSameFooting(t *testing.T) {
-	st := openTemp(t)
-	seedRuns(t, st, []Run{{ID: "old", Role: "review"}, {ID: "new", Role: "review"}, {ID: "newer", Role: "review"}}, "c", "c", "c")
-	for _, tr := range []Trial{
-		{RunID: "old", CostUSD: 0.75, CostIncludesJudge: true},
-		{RunID: "new", CostUSD: 0.5, JudgeCostUSD: 0.5},
-		{RunID: "newer", CostUSD: 0.25, JudgeCostUSD: 2},
-	} {
-		tr.CaseID, tr.TrialNum, tr.Passed, tr.Score = "c", 1, true, 100
-		if err := st.RecordTrial(t.Context(), tr); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, tc := range []struct {
-		name, base, cand string
-		delta            float64
-		withJudge        bool
-	}{
-		{"both apart", "new", "newer", -0.25, false},
-		{"base holds the judge's", "old", "new", 0.25, true},
-		{"candidate holds the judge's", "new", "old", -0.25, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d, err := st.DiffRuns(t.Context(), tc.base, tc.cand, DefaultDiffMargin)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if d.CostDeltaUSD != tc.delta || d.CostIncludesJudge != tc.withJudge {
-				t.Errorf("run delta = %v, with judge %v, want %v, %v", d.CostDeltaUSD, d.CostIncludesJudge, tc.delta, tc.withJudge)
-			}
-			c := d.Cases[0]
-			if c.CostDeltaUSD != tc.delta || c.CandCostUSD-c.BaseCostUSD != tc.delta || c.CostIncludesJudge != tc.withJudge {
-				t.Errorf("case = %+v, want a delta of %v, with judge %v", c, tc.delta, tc.withJudge)
-			}
-		})
-	}
-}
-
-func TestOpen_MigratesAVersion1Database(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "eval.db")
-	st, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedRuns(t, st, []Run{{ID: "r", Role: "review"}, {ID: "i", Role: "impl"}}, "c", "c")
-	if _, err := st.db.Exec(`
-		ALTER TABLE runs DROP COLUMN judge_harness; ALTER TABLE runs DROP COLUMN judge_model; ALTER TABLE runs DROP COLUMN judge_effort;
-		ALTER TABLE trials DROP COLUMN judge_cost_usd; ALTER TABLE trials DROP COLUMN cost_includes_judge;
-		ALTER TABLE trials DROP COLUMN judge_cost_unknown;
-		PRAGMA user_version = 1;`); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	st, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	for id, want := range map[string]bool{"r": true, "i": false} {
-		d, err := st.GetRun(t.Context(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if d.Summary.CostIncludesJudge != want {
-			t.Errorf("run %s: cost includes the judge = %v, want %v", id, d.Summary.CostIncludesJudge, want)
-		}
-	}
-}
-
 func TestGetRun_SumsJudgeCostsOverTrials(t *testing.T) {
 	st := openTemp(t)
 	seedRuns(t, st, []Run{{ID: "r", Role: "review"}}, "c")
-	for i, c := range []Cost{{JudgeCostUSD: 0.25, CostIncludesJudge: true}, {JudgeCostUnknown: true}, {JudgeCostUSD: 0.5}} {
+	for i, c := range []Cost{{JudgeCostUSD: 0.25}, {JudgeCostUnknown: true}, {JudgeCostUSD: 0.5}} {
 		if err := st.RecordTrial(t.Context(), Trial{RunID: "r", CaseID: "c", TrialNum: i + 1, Cost: c}); err != nil {
 			t.Fatal(err)
 		}
@@ -544,37 +362,9 @@ func TestGetRun_SumsJudgeCostsOverTrials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Cost{JudgeCostUSD: 0.75, CostIncludesJudge: true, JudgeCostUnknown: true}
+	want := Cost{JudgeCostUSD: 0.75, JudgeCostUnknown: true}
 	if d.Summary.Cost != want || d.Cases[0].Cost != want {
 		t.Errorf("run = %+v, case = %+v, want %+v", d.Summary.Cost, d.Cases[0].Cost, want)
-	}
-}
-
-func TestDiffRuns_SumsTheJudgeOverEverySharedCase(t *testing.T) {
-	st := openTemp(t)
-	seedRuns(t, st, []Run{{ID: "old", Role: "review"}, {ID: "new", Role: "review"}}, "a", "a")
-	for _, id := range []string{"a", "b"} {
-		for _, tr := range []Trial{
-			{RunID: "old", CostUSD: 1, CostIncludesJudge: true},
-			{RunID: "new", CostUSD: 1, JudgeCostUSD: 0.5},
-		} {
-			tr.CaseID, tr.TrialNum, tr.Passed, tr.Score = id, 1, true, 100
-			if err := st.RecordTrial(t.Context(), tr); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for _, tc := range []struct {
-		base, cand string
-		want       float64
-	}{{"old", "new", 1}, {"new", "old", -1}} {
-		d, err := st.DiffRuns(t.Context(), tc.base, tc.cand, DefaultDiffMargin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if d.CostDeltaUSD != tc.want || !d.CostIncludesJudge {
-			t.Errorf("%s to %s: delta = %v, with judge %v, want %v with it", tc.base, tc.cand, d.CostDeltaUSD, d.CostIncludesJudge, tc.want)
-		}
 	}
 }
 
@@ -618,38 +408,6 @@ func TestRecordTrial_KeepsTheTrace(t *testing.T) {
 	}
 }
 
-func TestOpen_LeavesTheTracesOfAVersion2DatabaseUnrecorded(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "eval.db")
-	st, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedRuns(t, st, []Run{{ID: "r", Role: "impl"}}, "c")
-	if _, err := st.db.Exec(`
-		DROP TABLE tool_calls;
-		DROP INDEX idx_trials_reported;
-		ALTER TABLE trials DROP COLUMN turns; ALTER TABLE trials DROP COLUMN cached_tokens; ALTER TABLE trials DROP COLUMN thinking_tokens;
-		ALTER TABLE trials DROP COLUMN model_ms; ALTER TABLE trials DROP COLUMN tool_ms; ALTER TABLE trials DROP COLUMN reported_model;
-		PRAGMA user_version = 2;`); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	st, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	d, err := st.GetRun(t.Context(), "r")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(d.Trials) != 1 || !reflect.DeepEqual(d.Trials[0].Trace, trace.Trace{}) || d.Totals.Recorded() {
-		t.Errorf("trials = %+v, want one without a trace", d.Trials)
-	}
-}
-
 func TestGetRun_SumsTracesOverTrialsAndCases(t *testing.T) {
 	st := openTemp(t)
 	if err := st.CreateRun(t.Context(), Run{ID: "r", Role: "impl", K: 2}); err != nil {
@@ -688,7 +446,7 @@ func TestHistory_NarrowsToOneCase(t *testing.T) {
 		id, role string
 		cases    []string
 	}{{"1", "impl", []string{"a", "b"}}, {"2", "impl", []string{"b"}}, {"3", "impl", []string{"a"}}, {"4", "visual", []string{"a"}}} {
-		run := Run{ID: r.id, Role: r.role, Harness: "claude", Model: "sonnet", Effort: "low", K: 1, StartedAt: at.AddDate(0, 0, i)}
+		run := Run{ID: r.id, LaunchID: r.id, CaseKind: "generic", Role: r.role, Harness: "claude", Model: "sonnet", Effort: "low", K: 1, StartedAt: at.AddDate(0, 0, i)}
 		if err := st.CreateRun(t.Context(), run); err != nil {
 			t.Fatal(err)
 		}

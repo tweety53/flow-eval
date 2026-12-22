@@ -43,8 +43,7 @@ func TestExecuteVisualEndToEnd(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(caseDir, "capture.png"), []byte("png"), 0o644)
 	_ = os.WriteFile(filepath.Join(caseDir, "labels.json"), []byte(`{"verdict":"match"}`), 0o644)
 
-	promptFile := filepath.Join(t.TempDir(), "visual.md")
-	_ = os.WriteFile(promptFile, []byte("Compare {{.Mockup}} and {{.Capture}}"), 0o644)
+	const prompt = "Compare {{.Mockup}} and {{.Capture}}"
 
 	id, err := Execute(ctx, Config{
 		Role:       "visual",
@@ -52,7 +51,7 @@ func TestExecuteVisualEndToEnd(t *testing.T) {
 		Harness:    fakeHarness{text: `{"verdict":"match","defects":[]}`},
 		Model:      "test-model",
 		Effort:     "low",
-		PromptPath: promptFile,
+		PromptText: prompt,
 		K:          2,
 		Parallel:   2,
 		Cases:      []cases.Case{{ID: "c1", Role: "visual", Title: "t", Dir: caseDir}},
@@ -77,7 +76,7 @@ func TestExecuteVisualEndToEnd(t *testing.T) {
 		Harness:    fakeHarness{text: `{"verdict":"match"}`},
 		Model:      "test-model",
 		Effort:     "low",
-		PromptPath: promptFile,
+		PromptText: prompt,
 		K:          3,
 		Parallel:   1,
 		Cases:      []cases.Case{{ID: "c1", Role: "visual", Title: "t", Dir: caseDir}},
@@ -166,7 +165,7 @@ func TestLaunch_RecordsEverySuiteAndMarksTheOnesCutShort(t *testing.T) {
 	defer cancel()
 	h := cancellingHarness{calls: new(atomic.Int64), after: 3, cancel: cancel}
 	cfg := Config{
-		Role: "visual", Harness: h, Model: "m", Effort: "low", PromptText: "p", Parallel: 1, Store: st, SuiteCases: 4,
+		CaseKind: "generic", Role: "visual", Harness: h, Model: "m", Effort: "low", PromptText: "p", Parallel: 1, Store: st, SuiteCases: 4,
 		Cases: []cases.Case{visualCase(t, "c1"), visualCase(t, "c2")},
 	}
 	flow := cfg
@@ -301,8 +300,8 @@ func TestExecute_KeepsTheJudgesPriceApart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := d.Trials[0]; got.CostUSD != 0.01 || got.JudgeCostUSD != 0.02 || got.CostIncludesJudge {
-				t.Errorf("model cost %v, judge cost %v, together %v, want 0.01 and 0.02 apart", got.CostUSD, got.JudgeCostUSD, got.CostIncludesJudge)
+			if got := d.Trials[0]; got.CostUSD != 0.01 || got.JudgeCostUSD != 0.02 {
+				t.Errorf("model cost %v, judge cost %v, want 0.01 and 0.02 apart", got.CostUSD, got.JudgeCostUSD)
 			}
 			if s := d.Summary; s.JudgeHarness != "fake" || s.JudgeModel != "judge-model" || s.JudgeEffort != "high" {
 				t.Errorf("judge = %q %q %q", s.JudgeHarness, s.JudgeModel, s.JudgeEffort)
@@ -336,7 +335,7 @@ func TestExecute_DoesNotCallAFailedJudgeFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := d.Trials[0]; !got.JudgeCostUnknown || got.CostIncludesJudge || got.CostUSD != 0.01 || !got.InfraError {
+	if got := d.Trials[0]; !got.JudgeCostUnknown || got.CostUSD != 0.01 || !got.InfraError {
 		t.Errorf("trial = %+v, want an unscored one with an unknown judge's price", got)
 	}
 }

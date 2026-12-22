@@ -12,32 +12,23 @@ import (
 
 const (
 	_judgeRole = "review" // the only role graded by a judge
-	_inclJudge = " incl. judge"
+	_judgeNote = "Price leaves out the judge."
 )
 
-// judgeLine is the judge's price as the history shows it: included when the model's price holds it,
-// and "" when no judge was paid.
-func judgeLine(c store.Cost, included string) string {
-	switch {
-	case c.CostIncludesJudge:
-		return included
-	case c.JudgeCostUSD > 0 || c.JudgeCostUnknown:
+// judgeLine is the judge's price as the history shows it, "" when no judge was paid.
+func judgeLine(c store.Cost) string {
+	if c.JudgeCostUSD > 0 || c.JudgeCostUnknown {
 		return "judge " + knownPart(c, price)
-	default:
-		return ""
 	}
+	return ""
 }
 
 // judgeCost is the judge's price in full, "" for a role without a judge.
 func judgeCost(role string, c store.Cost) string {
-	switch {
-	case role != _judgeRole:
+	if role != _judgeRole {
 		return ""
-	case c.CostIncludesJudge:
-		return _notRecorded
-	default:
-		return knownPart(c, money)
 	}
+	return knownPart(c, money)
 }
 
 // knownPart formats the judge's price, saying so where all or some of it is unknown.
@@ -52,26 +43,9 @@ func knownPart(c store.Cost, format func(float64) string) string {
 	}
 }
 
-// inclJudge follows a price that holds the judge's as well.
-func inclJudge(includes bool) string {
-	if includes {
-		return _inclJudge
-	}
-	return ""
-}
-
 // judgeName is the model and effort of the judge that graded r.
 func judgeName(r store.Run) string {
-	if r.JudgeModel == "" {
-		return "model " + _notRecorded
-	}
 	return modelLabel(r.JudgeModel, r.JudgeEffort)
-}
-
-// runCosts shows what two runs cost, on the same footing.
-func runCosts(base, cand store.RunSummary) string {
-	b, c, withJudge := store.ComparableCosts(base.TotalCostUSD, base.Cost, cand.TotalCostUSD, cand.Cost)
-	return money(b) + " → " + money(c) + inclJudge(withJudge)
 }
 
 func money(v float64) string { return fmt.Sprintf("$%.4f", v) }
