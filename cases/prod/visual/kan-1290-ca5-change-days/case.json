@@ -1,7 +1,7 @@
 {
   "id": "kan-1290-ca5-change-days",
   "role": "visual",
-  "title": "Change days sheet: heading, subtitle and date field depart from the mockup",
+  "title": "Change days sheet: text sizes, subtitle, label spacing, date field and button depart from the mockup",
   "description": "Frame CA5 against a pre-fix capture of gymie-frontend on branch feature/templates (app code around 21590d94f, inferred from timestamps). The cycle name, stats, dates, days-a-week options, footer count and missing status bar are test data or state, not defects. The \"Week by week\" grid, the absent Time and Body weight row, the square screen corners, and the sheet's height and vertical position are test data or state, not defects. Neither are offsets of 1dp or less.",
   "tags": [
     "mismatch",
