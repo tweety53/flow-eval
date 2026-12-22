@@ -77,7 +77,8 @@ func usage(w io.Writer) {
 func runCmd(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	role := fs.String("role", "", "role: impl, review, or visual")
-	flowRole := fs.String("flow-role", "", "optional /flow role label (e.g. implementer, review-primary, review-principles, visual-verify)")
+	useFlow := fs.Bool("flow", false, "use the default /flow prompt for --role (implementer, review-primary, or visual-verify)")
+	flowRole := fs.String("flow-role", "", "specific /flow role prompt (implementer, review-primary, review-principles, review-failure-modes, visual-verify)")
 	harnessName := fs.String("harness", "claude", "harness: claude or agy")
 	model := fs.String("model", "", "model name (e.g. sonnet, haiku, opus)")
 	effort := fs.String("effort", "low", "effort level")
@@ -126,9 +127,17 @@ func runCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "flow-eval run: no cases found for role %q in %s\n", *role, *root)
 		return 2
 	}
+	resolvedFlowRole := strings.TrimSpace(*flowRole)
+	if *useFlow && resolvedFlowRole == "" {
+		resolvedFlowRole = defaultFlowRole(*role)
+	}
 	pPath := *promptPath
 	if pPath == "" {
-		pPath = filepath.Join("prompts", *role+".md")
+		if resolvedFlowRole != "" {
+			pPath = filepath.Join("prompts", "flow", resolvedFlowRole+".md")
+		} else {
+			pPath = filepath.Join("prompts", *role+".md")
+		}
 	}
 
 	st, err := store.Open(*dbPath)
@@ -157,7 +166,7 @@ func runCmd(args []string) int {
 
 	id, err := run.Execute(ctx, run.Config{
 		Role:       *role,
-		FlowRole:   *flowRole,
+		FlowRole:   resolvedFlowRole,
 		Harness:    h,
 		Model:      *model,
 		Effort:     *effort,
@@ -192,6 +201,19 @@ func runCmd(args []string) int {
 	fmt.Println()
 	report.WriteRunDetail(os.Stdout, detail)
 	return 0
+}
+
+func defaultFlowRole(role string) string {
+	switch role {
+	case "impl":
+		return "implementer"
+	case "review":
+		return "review-primary"
+	case "visual":
+		return "visual-verify"
+	default:
+		return ""
+	}
 }
 
 func listCmd(args []string) int {

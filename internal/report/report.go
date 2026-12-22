@@ -38,7 +38,7 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 		}
 		fr := r.FlowRole
 		if fr == "" {
-			fr = "standalone"
+			fr = "basic"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t$%.4f\t%s\t%.1fs\t%s\n",
 			r.ID, r.Role, fr, r.Model, r.Effort,

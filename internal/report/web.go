@@ -27,16 +27,27 @@ func NewHandler(st *store.Store) http.Handler {
 			return
 		}
 		baselines := map[string]string{}
+		basicPair := map[string]string{} // flow run ID -> matching basic run ID (same role+model, else same role)
+		flowPair := map[string]string{}  // basic run ID -> matching flow run ID (same role+model, else same role)
 		for _, rn := range runs {
 			if rn.IsBaseline {
 				baselines[rn.Role] = rn.ID
+			}
+		}
+		for _, rn := range runs {
+			if rn.FlowRole != "" {
+				basicPair[rn.ID] = findCounterpart(runs, rn, false)
+			} else {
+				flowPair[rn.ID] = findCounterpart(runs, rn, true)
 			}
 		}
 		renderHTML(w, indexTmpl, struct {
 			Role      string
 			Runs      []store.RunSummary
 			Baselines map[string]string
-		}{role, runs, baselines})
+			BasicPair map[string]string
+			FlowPair  map[string]string
+		}{role, runs, baselines, basicPair, flowPair})
 	})
 
 	mux.HandleFunc("GET /runs/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -117,12 +128,13 @@ func NewHandler(st *store.Store) http.Handler {
 		}
 
 		data := struct {
-			Role     string
-			RoleRuns []store.RunSummary
-			BaseID   string
-			CandID   string
-			Diff     *store.RunDiff
-			Error    string
+			Role       string
+			RoleRuns   []store.RunSummary
+			BaseID     string
+			CandID     string
+			Diff       *store.RunDiff
+			PromptDiff *TextDiff
+			Error      string
 		}{Role: roleFilter, RoleRuns: roleRuns, BaseID: baseID, CandID: candID}
 
 		if baseID != "" && candID != "" {
@@ -131,6 +143,10 @@ func NewHandler(st *store.Store) http.Handler {
 				data.Error = err.Error()
 			} else {
 				data.Diff = &d
+				if d.Base.PromptText != "" || d.Cand.PromptText != "" {
+					pd := DiffLines(d.Base.PromptText, d.Cand.PromptText)
+					data.PromptDiff = &pd
+				}
 			}
 		}
 		renderHTML(w, diffTmpl, data)
@@ -157,6 +173,27 @@ func NewHandler(st *store.Store) http.Handler {
 	})
 
 	return mux
+}
+
+func findCounterpart(runs []store.RunSummary, target store.RunSummary, wantFlow bool) string {
+	// Prefer same role + same model first; fall back to same role.
+	fallback := ""
+	for _, r := range runs {
+		if r.ID == target.ID || r.Role != target.Role {
+			continue
+		}
+		isFlow := r.FlowRole != ""
+		if isFlow != wantFlow {
+			continue
+		}
+		if r.Model == target.Model {
+			return r.ID
+		}
+		if fallback == "" {
+			fallback = r.ID
+		}
+	}
+	return fallback
 }
 
 func renderHTML(w http.ResponseWriter, tmpl *template.Template, data any) {
@@ -275,6 +312,11 @@ select { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border);
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
 pre { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; max-height: 360px; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.pdiff { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 0; overflow-x: auto; max-height: 420px; font: 12px/1.45 ui-monospace, Menlo, monospace; }
+.pdiff div { padding: 1px 12px; white-space: pre-wrap; word-break: break-word; }
+.pdiff .add { background: var(--ok-bg); color: var(--ok-fg); }
+.pdiff .del { background: var(--bad-bg); color: var(--bad-fg); }
+.pdiff .same { color: var(--muted); }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 a { color: var(--accent); text-decoration: none; }
@@ -310,12 +352,14 @@ var indexTmpl = template.Must(template.New("index").Funcs(funcMap).Parse(`<!doct
   <tbody>
   {{range .Runs}}
   {{$base := index $.Baselines .Role}}
+  {{$basic := index $.BasicPair .ID}}
+  {{$flow := index $.FlowPair .ID}}
   <tr>
     <td><input type="checkbox" class="pick" data-id="{{.ID}}" data-role="{{.Role}}"></td>
     <td>
       <a href="/runs/{{.ID}}"><strong>{{.Model}}</strong></a>
       <span class="muted small">({{.Effort}})</span>
-      {{if .FlowRole}}<span class="badge flow">flow: {{.FlowRole}}</span>{{else}}<span class="badge role">standalone</span>{{end}}
+      {{if .FlowRole}}<span class="badge flow">flow: {{.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}}
       {{if .IsBaseline}}<span class="badge base">★ baseline</span>{{end}}
       <div class="muted small">{{.StartedAt.Format "Jan 02 15:04"}} · {{.Harness}}{{if .PromptName}} · {{.PromptName}} ({{shortHash .PromptHash}}){{end}}</div>
     </td>
@@ -325,10 +369,15 @@ var indexTmpl = template.Must(template.New("index").Funcs(funcMap).Parse(`<!doct
     <td>{{money .TotalCostUSD}}</td>
     <td><strong>{{tok .TotalTokens}}</strong><div class="muted small">{{tok .TotalInputTokens}} in · {{tok .TotalOutputTokens}} out</div></td>
     <td>{{sec .AvgWallMS}}</td>
-    <td>
+    <td style="white-space:nowrap">
+      {{if $basic}}
+        <a class="btn primary" href="/diff?role={{.Role}}&base={{$basic}}&cand={{.ID}}">vs basic</a>
+      {{else if $flow}}
+        <a class="btn primary" href="/diff?role={{.Role}}&base={{.ID}}&cand={{$flow}}">vs flow</a>
+      {{end}}
       {{if and $base (ne $base .ID)}}
         <a class="btn" href="/diff?role={{.Role}}&base={{$base}}&cand={{.ID}}">vs baseline</a>
-      {{else}}
+      {{else if and (not $basic) (not $flow)}}
         <a class="btn" href="/diff?role={{.Role}}&cand={{.ID}}">diff</a>
       {{end}}
     </td>
@@ -365,7 +414,7 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`<!doctype 
 <body>
 <header>
   <div>
-    <h1>{{.Summary.Model}} <span class="muted small">({{.Summary.Effort}})</span> {{if .Summary.FlowRole}}<span class="badge flow">flow: {{.Summary.FlowRole}}</span>{{else}}<span class="badge role">standalone</span>{{end}} {{if .Summary.IsBaseline}}<span class="badge base">★ baseline</span>{{end}}</h1>
+    <h1>{{.Summary.Model}} <span class="muted small">({{.Summary.Effort}})</span> {{if .Summary.FlowRole}}<span class="badge flow">flow: {{.Summary.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} {{if .Summary.IsBaseline}}<span class="badge base">★ baseline</span>{{end}}</h1>
     <div class="muted small">{{.Summary.Role}} · {{.Summary.Harness}} · {{.Summary.StartedAt.Format "Jan 02 15:04"}} · <code>{{.Summary.ID}}</code></div>
   </div>
   <nav>
@@ -438,14 +487,14 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
   <label>Base ({{.Role}})
     <select name="base" onchange="this.form.submit()">
       {{range .RoleRuns}}
-      <option value="{{.ID}}" {{if eq .ID $.BaseID}}selected{{end}}>{{.Model}} ({{.Effort}}){{if .FlowRole}} [flow:{{.FlowRole}}]{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★ baseline{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
+      <option value="{{.ID}}" {{if eq .ID $.BaseID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
       {{end}}
     </select>
   </label>
   <label>Candidate ({{.Role}})
     <select name="cand" onchange="this.form.submit()">
       {{range .RoleRuns}}
-      <option value="{{.ID}}" {{if eq .ID $.CandID}}selected{{end}}>{{.Model}} ({{.Effort}}){{if .FlowRole}} [flow:{{.FlowRole}}]{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★ baseline{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
+      <option value="{{.ID}}" {{if eq .ID $.CandID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
       {{end}}
     </select>
   </label>
@@ -489,17 +538,26 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
 {{if .OnlyInBase}}<p class="muted small">Only in base: {{range $i, $c := .OnlyInBase}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
 {{if .OnlyInCand}}<p class="muted small">Only in candidate: {{range $i, $c := .OnlyInCand}}{{if $i}}, {{end}}{{$c}}{{end}}</p>{{end}}
 <details {{if ne .Base.PromptHash .Cand.PromptHash}}open{{end}}>
-  <summary>Prompt Snapshots {{if ne .Base.PromptHash .Cand.PromptHash}}<span class="badge warn">prompts differ</span>{{else}}<span class="badge ok">same prompt</span>{{end}}</summary>
-  <div class="grid2">
-    <div>
-      <h4>Base: {{or .Base.PromptName "—"}} ({{shortHash .Base.PromptHash}}) {{if .Base.FlowRole}}<span class="badge flow">flow: {{.Base.FlowRole}}</span>{{else}}<span class="badge role">standalone</span>{{end}}</h4>
-      {{if .Base.PromptText}}<pre>{{.Base.PromptText}}</pre>{{else}}<p class="muted small">No prompt snapshot stored.</p>{{end}}
-    </div>
-    <div>
-      <h4>Candidate: {{or .Cand.PromptName "—"}} ({{shortHash .Cand.PromptHash}}) {{if .Cand.FlowRole}}<span class="badge flow">flow: {{.Cand.FlowRole}}</span>{{else}}<span class="badge role">standalone</span>{{end}}</h4>
-      {{if .Cand.PromptText}}<pre>{{.Cand.PromptText}}</pre>{{else}}<p class="muted small">No prompt snapshot stored.</p>{{end}}
-    </div>
+  <summary>Prompt Diff: {{if .Base.FlowRole}}<span class="badge flow">flow: {{.Base.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} → {{if .Cand.FlowRole}}<span class="badge flow">flow: {{.Cand.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} {{if ne .Base.PromptHash .Cand.PromptHash}}<span class="badge warn">prompts differ{{with $.PromptDiff}} (+{{.Added}} / -{{.Removed}}){{end}}</span>{{else}}<span class="badge ok">same prompt</span>{{end}}</summary>
+  <div class="small muted" style="margin:6px 0">Base: <code>{{or .Base.PromptName "—"}}</code> ({{shortHash .Base.PromptHash}}) · Candidate: <code>{{or .Cand.PromptName "—"}}</code> ({{shortHash .Cand.PromptHash}})</div>
+  {{with $.PromptDiff}}
+  <div class="pdiff">
+    {{range .Lines}}<div class="{{.Kind}}">{{if eq .Kind "add"}}+ {{else if eq .Kind "del"}}- {{else}}  {{end}}{{.Text}}</div>{{end}}
   </div>
+  {{end}}
+  <details style="margin-top:8px">
+    <summary class="small muted">View full prompts side by side</summary>
+    <div class="grid2">
+      <div>
+        <h4>Base: {{or .Base.PromptName "—"}}</h4>
+        <pre>{{or .Base.PromptText "No prompt snapshot stored."}}</pre>
+      </div>
+      <div>
+        <h4>Candidate: {{or .Cand.PromptName "—"}}</h4>
+        <pre>{{or .Cand.PromptText "No prompt snapshot stored."}}</pre>
+      </div>
+    </div>
+  </details>
 </details>
 <table>
   <thead>
