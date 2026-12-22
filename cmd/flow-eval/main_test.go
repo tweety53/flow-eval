@@ -195,6 +195,8 @@ func TestCommands_RejectBadArgumentsBeforeOpeningTheDatabase(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "eval.db")
 	for _, args := range [][]string{
 		{"list", "--db", db, "--cases-kind", "basic"},
+		{"diff", "--db", db, "one-run"},
+		{"diff", "--db", db, "one-run", "another", "third"},
 		{"serve", "--db", db, "--addr", "127.0.0.1:0", "--root", filepath.Join(t.TempDir(), "absent")},
 	} {
 		if got := dispatch(args); got != 2 {

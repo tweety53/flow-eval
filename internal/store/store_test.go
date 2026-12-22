@@ -57,15 +57,6 @@ func TestStoreLifecycleAndDiff(t *testing.T) {
 		t.Fatalf("FinishRun: %v", err)
 	}
 
-	role, err := st.SetBaseline(ctx, "run-base", now)
-	if err != nil || role != "generic review" {
-		t.Fatalf("SetBaseline: role=%q err=%v", role, err)
-	}
-	gotBase, err := st.GetBaseline(ctx, "generic", "review")
-	if err != nil || gotBase != "run-base" {
-		t.Fatalf("GetBaseline: got=%q err=%v", gotBase, err)
-	}
-
 	list, err := st.ListRuns(ctx, RunFilter{Role: "review", Limit: 10})
 	if err != nil {
 		t.Fatalf("ListRuns: %v", err)
@@ -73,8 +64,8 @@ func TestStoreLifecycleAndDiff(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("ListRuns len = %d, want 2", len(list))
 	}
-	if list[0].ID != "run-cand" || list[1].ID != "run-base" || !list[1].IsBaseline {
-		t.Fatalf("unexpected list order/baseline: %+v", list)
+	if list[0].ID != "run-cand" || list[1].ID != "run-base" {
+		t.Fatalf("unexpected list order: %+v", list)
 	}
 
 	diff, err := st.DiffRuns(ctx, "run-base", "run-cand", 2.0)
@@ -196,21 +187,6 @@ func TestDiffRuns_RefusesRunsOfDifferentKinds(t *testing.T) {
 	seedRuns(t, st, []Run{{ID: "a", Role: "impl", CaseKind: "generic"}, {ID: "b", Role: "impl", CaseKind: "prod"}}, "c", "c")
 	if _, err := st.DiffRuns(t.Context(), "a", "b", DefaultDiffMargin); err == nil {
 		t.Error("a generic run was compared with a prod run")
-	}
-}
-
-func TestBaselines_AreKeptPerKindAndRole(t *testing.T) {
-	st := openTemp(t)
-	seedRuns(t, st, []Run{{ID: "g", Role: "impl", CaseKind: "generic"}, {ID: "p", Role: "impl", CaseKind: "prod"}}, "c1", "c2")
-	for _, id := range []string{"g", "p"} {
-		if _, err := st.SetBaseline(t.Context(), id, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for kind, want := range map[string]string{"generic": "g", "prod": "p"} {
-		if got, err := st.GetBaseline(t.Context(), kind, "impl"); err != nil || got != want {
-			t.Errorf("%s baseline = %q, %v, want %q", kind, got, err, want)
-		}
 	}
 }
 
@@ -356,6 +332,37 @@ func TestModels_ListsEachOnceInOrderOfItsFirstRun(t *testing.T) {
 	}
 }
 
+func TestOpen_DropsBaselinesOfAVersion3Database(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "eval.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRuns(t, st, []Run{{ID: "kept", Role: "impl"}}, "c")
+	if _, err := st.db.Exec(`
+		CREATE TABLE baselines (case_kind TEXT NOT NULL, role TEXT NOT NULL,
+			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, set_at TEXT NOT NULL, PRIMARY KEY (case_kind, role));
+		INSERT INTO baselines VALUES ('generic', 'impl', 'kept', '2026-12-22T10:05:36Z');
+		PRAGMA user_version = 3;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var left int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'baselines'`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d baselines tables left, %v", left, err)
+	}
+	if d, err := st.GetRun(t.Context(), "kept"); err != nil || len(d.Trials) != 1 {
+		t.Errorf("run = %+v, %v, want it kept with its trial", d, err)
+	}
+}
+
 func TestOpen_MigratesOldRunsToGenericLaunches(t *testing.T) {
 	path := writeOldDB(t)
 	for range 2 { // the second open must change nothing
@@ -380,8 +387,9 @@ func TestOpen_MigratesOldRunsToGenericLaunches(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("launches = %q, want %q", got, want)
 		}
-		if id, err := st.GetBaseline(t.Context(), "generic", "review"); err != nil || id != "neon-review" {
-			t.Errorf("baseline = %q, %v", id, err)
+		var left int
+		if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'baselines'`).Scan(&left); err != nil || left != 0 {
+			t.Errorf("%d baselines tables left, %v", left, err)
 		}
 		if err := st.Close(); err != nil {
 			t.Fatal(err)

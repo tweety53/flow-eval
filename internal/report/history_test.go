@@ -1,6 +1,7 @@
 package report
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -507,27 +508,75 @@ func TestComparePage_PicksRuns(t *testing.T) {
 			t.Errorf("%s: compares %q with %q, want %q with %q", name, base, cand, wantBase, wantCand)
 		}
 	}
-	baseline := func(id string) {
-		t.Helper()
-		if _, err := st.SetBaseline(t.Context(), id, _day); err != nil {
-			t.Fatal(err)
-		}
-	}
-	check("no baseline", "/diff?role=impl", "g2", "g3")
-	baseline("g3")
-	check("the newest run is the baseline", "/diff?role=impl", "g2", "g3")
-	baseline("g1")
-	baseline("p1")
-	check("an older baseline", "/diff?role=impl", "g1", "g3")
-	check("prod's own baseline", "/diff?role=impl&kind=prod", "p1", "p2")
-	check("a candidate alone", "/diff?cand=p2", "p1", "p2")
+	check("no run picked", "/diff?role=impl", "g2", "g3")
+	check("no prod run picked", "/diff?role=impl&kind=prod", "p1", "p2")
+	check("two picked runs", "/diff?base=g3&cand=g1", "g3", "g1")
+	check("a candidate alone", "/diff?cand=p2", "", "p2")
+	check("a base alone", "/diff?base=p1", "p1", "")
 	check("the launch's only two-sided suite", "/diff?launch=L&role=review", "Lv", "Lvf")
 
 	if page := get(t, h, "/diff?launch=L"); strings.Contains(page, "role=review") || strings.Contains(page, `value="Kv"`) {
 		t.Error("the launch page offers a one-sided suite or another launch's runs")
 	}
-	if page := get(t, h, "/runs/p2"); !strings.Contains(page, "base=p1&cand=p2") {
-		t.Error("a prod run does not link to the prod baseline")
+	for path, want := range map[string]bool{"/diff?cand=p2": false, "/diff?base=p1": false, "/diff?base=p1&cand=p2": true} {
+		if got := strings.Contains(get(t, h, path), "Swap"); got != want {
+			t.Errorf("%s offers to swap = %t, want %t", path, got, want)
+		}
+	}
+	if page := get(t, h, "/diff?role=review"); !strings.Contains(page, "currently 1") {
+		t.Error("a role with one run does not say that two are needed")
+	}
+	if page := get(t, h, "/runs/p2"); !strings.Contains(page, `href="/diff?role=impl&cand=p2"`) {
+		t.Error("the run page does not link to a comparison with the run as candidate")
+	}
+	for _, path := range []string{"/diff?cand=gone", "/diff?base=gone", "/diff?base=gone&cand=p2", "/diff?base=p1&cand=gone"} {
+		if page := get(t, h, path); !strings.Contains(page, "run gone: not found") || strings.Contains(page, "<select") {
+			t.Errorf("%s does not show only that the run is missing", path)
+		}
+	}
+}
+
+func TestComparePage_ListsAPickedRunHoweverOld(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "eval.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	create := func(id, role string, minute int) {
+		t.Helper()
+		r := store.Run{ID: id, Role: role, Harness: "agy", Model: "m", Effort: "low", K: 1,
+			StartedAt: _day.Add(time.Duration(minute) * time.Minute)}
+		if err := st.CreateRun(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create("old1", "impl", 0)
+	create("old2", "impl", 1)
+	create("review1", "review", 2)
+	create("review2", "review", 3)
+	for i := range _compareRuns {
+		create(fmt.Sprintf("new%d", i), "impl", 10+i)
+	}
+	h := NewHandler(st, t.TempDir())
+	for _, tt := range []struct {
+		path, base, cand string
+		listed           []string // in both lists
+	}{
+		{"/diff?cand=old1", "", "old1", []string{"old1"}},
+		{"/diff?base=old1", "old1", "", []string{"old1"}},
+		{"/diff?base=old1&cand=old2", "old1", "old2", []string{"old1", "old2"}},
+		{"/diff?cand=new5", "", "new5", []string{"new5"}},
+		{"/diff?cand=review1", "", "review1", []string{"review1", "review2"}}, // older than the newest runs of another role
+	} {
+		page := get(t, h, tt.path)
+		if base, cand := picked(page); base != tt.base || cand != tt.cand {
+			t.Errorf("%s picks %q and %q, want %q and %q", tt.path, base, cand, tt.base, tt.cand)
+		}
+		for _, id := range tt.listed {
+			if n := strings.Count(page, `<option value="`+id+`"`); n != 2 {
+				t.Errorf("%s lists %s %d times, want once in each list", tt.path, id, n)
+			}
+		}
 	}
 }
 

@@ -81,7 +81,6 @@ type runPage struct {
 	store.RunDetail
 	Trials        []trialView // shadows the stored ones
 	Judged        bool
-	RoleBaseline  string
 	ReportedModel string
 }
 
@@ -97,9 +96,9 @@ type verdictView struct {
 }
 
 // newRunPage prepares d for display. Defects are named from the case's current labels.
-func newRunPage(d store.RunDetail, baseline, casesRoot string) runPage {
+func newRunPage(d store.RunDetail, casesRoot string) runPage {
 	page := runPage{
-		RunDetail: d, Judged: d.Summary.Role == _judgeRole, RoleBaseline: baseline,
+		RunDetail: d, Judged: d.Summary.Role == _judgeRole,
 		ReportedModel: reportedModel(d.Summary.Harness, d.Trials),
 	}
 	labels := map[caseKey]cases.ReviewDefect{} // by case and defect id

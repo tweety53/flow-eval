@@ -1,4 +1,4 @@
-// Package store persists eval runs, trials, and baselines in SQLite and computes structured
+// Package store persists eval runs and trials in SQLite and computes structured
 // summaries and run-to-run diffs.
 package store
 
@@ -85,14 +85,6 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 	PRIMARY KEY (trial_id, seq)
 );
 
-CREATE TABLE IF NOT EXISTS baselines (
-	case_kind TEXT NOT NULL,
-	role      TEXT NOT NULL,
-	run_id    TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-	set_at    TEXT NOT NULL,
-	PRIMARY KEY (case_kind, role)
-);
-
 CREATE INDEX IF NOT EXISTS idx_runs_role_started ON runs(role, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_trials_run_case ON trials(run_id, case_id, trial_num);
 `
@@ -106,7 +98,7 @@ const (
 	VerdictNotScored     = "not scored" // cases are shared, but none is scored in both runs
 )
 
-// ErrNotFound is returned when a requested run or baseline does not exist.
+// ErrNotFound is returned when a requested run does not exist.
 var ErrNotFound = errors.New("not found")
 
 // _traceColumns are a trial t's trace.Totals and reported model, in the order traceFields scans them.
@@ -125,7 +117,6 @@ const runSummarySelect = `
 			r.k, r.started_at, r.finished_at, r.notes,
 			r.case_kind, r.launch_id, r.requested_cases, r.suite_cases, r.interrupted,
 			r.judge_harness, r.judge_model, r.judge_effort,
-			CASE WHEN b.run_id IS NOT NULL THEN 1 ELSE 0 END AS is_baseline,
 			COUNT(DISTINCT t.case_id) AS cases_count,
 			COUNT(t.id) AS trials_total,
 			COALESCE(SUM(CASE WHEN t.infra_error = 0 THEN 1 ELSE 0 END), 0) AS valid_trials,
@@ -142,7 +133,6 @@ const runSummarySelect = `
 			COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS total_tokens
 		FROM runs r
 		LEFT JOIN trials t ON t.run_id = r.id
-		LEFT JOIN baselines b ON b.run_id = r.id
 `
 
 // Store wraps the SQLite database.
@@ -243,7 +233,6 @@ type Trial struct {
 type RunSummary struct {
 	Run
 	Cost
-	IsBaseline        bool    `json:"is_baseline"`
 	CasesCount        int     `json:"cases_count"`
 	TrialsTotal       int     `json:"trials_total"`
 	ValidTrials       int     `json:"valid_trials"`
@@ -285,7 +274,7 @@ type RunDetail struct {
 	Trials  []Trial       `json:"trials"`
 }
 
-// CaseDiff compares one case between a baseline run and a candidate run. Its costs are the model's
+// CaseDiff compares one case between a base run and a candidate run. Its costs are the model's
 // alone, or, when CostIncludesJudge is set, the model's and judge's together on both sides, because
 // one side recorded only that sum.
 type CaseDiff struct {
@@ -366,7 +355,7 @@ func Open(path string) (*Store, error) {
 }
 
 // _schemaVersion is the user_version of a database migrate has nothing to do for.
-const _schemaVersion = 3
+const _schemaVersion = 4
 
 // migrate brings a database written by an earlier version to the current schema, in one transaction.
 // PRAGMA user_version tells whether that is done, so an up-to-date database is only read.
@@ -437,25 +426,8 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
-	baselines, err := columns(tx, "baselines")
-	if err != nil {
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS baselines`); err != nil {
 		return err
-	}
-	if !baselines["case_kind"] {
-		if _, err := tx.Exec(`
-			ALTER TABLE baselines RENAME TO baselines_by_role;
-			CREATE TABLE baselines (
-				case_kind TEXT NOT NULL,
-				role      TEXT NOT NULL,
-				run_id    TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-				set_at    TEXT NOT NULL,
-				PRIMARY KEY (case_kind, role)
-			);
-			INSERT INTO baselines (case_kind, role, run_id, set_at)
-				SELECT 'generic', role, run_id, set_at FROM baselines_by_role;
-			DROP TABLE baselines_by_role;`); err != nil {
-			return err
-		}
 	}
 	if _, err := tx.Exec(`
 		CREATE INDEX IF NOT EXISTS idx_runs_kind_launch ON runs(case_kind, launch_id, started_at)`); err != nil {
@@ -863,7 +835,7 @@ func sumTotals(trials []Trial) trace.Totals {
 	return trace.Sum(all)
 }
 
-// DeleteRun removes a run and cascades to its trials and baseline pointer.
+// DeleteRun removes a run and cascades to its trials.
 func (s *Store) DeleteRun(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM runs WHERE id = ?`, id)
 	if err != nil {
@@ -873,40 +845,6 @@ func (s *Store) DeleteRun(ctx context.Context, id string) error {
 		return fmt.Errorf("delete run %s: %w", id, ErrNotFound)
 	}
 	return nil
-}
-
-// SetBaseline makes the run the baseline of its case kind and role, and returns both.
-func (s *Store) SetBaseline(ctx context.Context, runID string, now time.Time) (string, error) {
-	var kind, role string
-	err := s.db.QueryRowContext(ctx, `SELECT case_kind, role FROM runs WHERE id = ?`, runID).Scan(&kind, &role)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("run %s: %w", runID, ErrNotFound)
-	}
-	if err != nil {
-		return "", fmt.Errorf("lookup run %s: %w", runID, err)
-	}
-	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO baselines (case_kind, role, run_id, set_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(case_kind, role) DO UPDATE SET run_id = excluded.run_id, set_at = excluded.set_at`,
-		kind, role, runID, now.UTC().Format(time.RFC3339Nano),
-	)
-	if err != nil {
-		return "", fmt.Errorf("set baseline %s %s=%s: %w", kind, role, runID, err)
-	}
-	return kind + " " + role, nil
-}
-
-// GetBaseline returns the baseline run ID for a case kind and role.
-func (s *Store) GetBaseline(ctx context.Context, kind, role string) (string, error) {
-	var runID string
-	err := s.db.QueryRowContext(ctx, `SELECT run_id FROM baselines WHERE case_kind = ? AND role = ?`, kind, role).Scan(&runID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("%s baseline for %s: %w", kind, role, ErrNotFound)
-	}
-	if err != nil {
-		return "", fmt.Errorf("get %s baseline %s: %w", kind, role, err)
-	}
-	return runID, nil
 }
 
 // DiffRuns compares candID against baseID across their intersecting cases.
@@ -1128,21 +1066,19 @@ type scanner interface {
 func scanRunSummary(sc scanner) (RunSummary, error) {
 	var rs RunSummary
 	var started, finished, requested string
-	var isBase int
 	var avgWall float64
 	err := sc.Scan(
 		&rs.ID, &rs.Role, &rs.FlowRole, &rs.Harness, &rs.Model, &rs.Effort, &rs.PromptName, &rs.PromptHash, &rs.PromptText,
 		&rs.K, &started, &finished, &rs.Notes,
 		&rs.CaseKind, &rs.LaunchID, &requested, &rs.SuiteCases, &rs.Interrupted,
 		&rs.JudgeHarness, &rs.JudgeModel, &rs.JudgeEffort,
-		&isBase, &rs.CasesCount, &rs.TrialsTotal, &rs.ValidTrials, &rs.Passes,
+		&rs.CasesCount, &rs.TrialsTotal, &rs.ValidTrials, &rs.Passes,
 		&rs.InfraErrors, &rs.MeanScore, &rs.TotalCostUSD, &rs.JudgeCostUSD, &rs.CostIncludesJudge, &rs.JudgeCostUnknown, &avgWall,
 		&rs.TotalInputTokens, &rs.TotalOutputTokens, &rs.TotalTokens,
 	)
 	if err != nil {
 		return RunSummary{}, err
 	}
-	rs.IsBaseline = isBase != 0
 	rs.AvgWallMS = int64(math.Round(avgWall))
 	if rs.ValidTrials > 0 {
 		rs.PassRate = float64(rs.Passes) / float64(rs.ValidTrials)

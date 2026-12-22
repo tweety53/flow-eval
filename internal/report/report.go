@@ -31,20 +31,16 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tKIND\tROLE\tFLOW ROLE\tMODEL\tEFFORT\tPASS\tSCORE\tCOST\tJUDGE COST\tTOKENS\tAVG WALL\tTAG")
+	fmt.Fprintln(tw, "ID\tKIND\tROLE\tFLOW ROLE\tMODEL\tEFFORT\tPASS\tSCORE\tCOST\tJUDGE COST\tTOKENS\tAVG WALL")
 	for _, r := range runs {
-		tag := ""
-		if r.IsBaseline {
-			tag = "★ baseline"
-		}
 		fr := r.FlowRole
 		if fr == "" {
 			fr = "basic"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t%s\t%s\t%s\t%.1fs\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d/%d (%.0f%%)\t%.1f\t%s\t%s\t%s\t%.1fs\n",
 			r.ID, r.CaseKind, r.Role, fr, r.Model, r.Effort,
 			r.Passes, r.ValidTrials, r.PassRate*100,
-			r.MeanScore, money(r.TotalCostUSD)+inclJudge(r.CostIncludesJudge), cmp.Or(judgeCost(r.Role, r.Cost), "-"), formatTokens(r.TotalTokens), float64(r.AvgWallMS)/1000, tag)
+			r.MeanScore, money(r.TotalCostUSD)+inclJudge(r.CostIncludesJudge), cmp.Or(judgeCost(r.Role, r.Cost), "-"), formatTokens(r.TotalTokens), float64(r.AvgWallMS)/1000)
 	}
 	tw.Flush()
 }
@@ -53,9 +49,6 @@ func WriteRunList(w io.Writer, runs []store.RunSummary) {
 func WriteRunDetail(w io.Writer, d store.RunDetail) {
 	s := d.Summary
 	fmt.Fprintf(w, "Run:      %s", s.ID)
-	if s.IsBaseline {
-		fmt.Fprint(w, "  [★ BASELINE]")
-	}
 	if s.Interrupted {
 		fmt.Fprint(w, "  [INTERRUPTED]")
 	}

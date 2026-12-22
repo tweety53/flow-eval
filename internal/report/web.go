@@ -35,8 +35,7 @@ func NewHandler(st *store.Store, casesRoot string) http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		baseID, _ := st.GetBaseline(r.Context(), detail.Summary.CaseKind, detail.Summary.Role)
-		renderHTML(w, runTmpl, newRunPage(detail, baseID, casesRoot))
+		renderHTML(w, runTmpl, newRunPage(detail, casesRoot))
 	})
 
 	mux.HandleFunc("GET /diff", diffHandler(st))
@@ -66,6 +65,8 @@ func NewHandler(st *store.Store, casesRoot string) http.Handler {
 	return mux
 }
 
+const _compareRuns = 200 // runs of a role the compare page lists, besides the picked ones
+
 // diffPage is the compare page's data.
 type diffPage struct {
 	Kind     string
@@ -80,7 +81,7 @@ type diffPage struct {
 }
 
 // diffHandler compares two runs picked by ?base= and ?cand=, the two sides of ?launch=, or, with
-// neither, the newest run of a role with its baseline or the run before it.
+// neither, the two newest runs of a role. With only one picked, the page offers the other.
 func diffHandler(st *store.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -101,24 +102,36 @@ func diffHandler(st *store.Store) http.HandlerFunc {
 }
 
 func (p *diffPage) fill(ctx context.Context, st *store.Store) error {
-	// A named run decides the kind and role; a missing one is reported by DiffRuns below.
-	for _, id := range []string{p.CandID, p.BaseID} {
+	if p.LaunchID != "" {
+		p.BaseID, p.CandID = "", "" // the launch decides them
+	}
+	// A picked run decides the kind and role, the candidate before the base.
+	var picked []store.RunSummary
+	for _, id := range []string{p.BaseID, p.CandID} {
 		if id == "" {
 			continue
 		}
 		detail, err := st.GetRun(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
+			p.Error = err.Error()
 			continue
 		}
 		if err != nil {
 			return err
 		}
 		p.Kind, p.Role = detail.Summary.CaseKind, detail.Summary.Role
-		break
+		picked = append(picked, detail.Summary)
 	}
 	p.Kind = cmp.Or(p.Kind, cases.KindGeneric)
+	if p.Error != "" {
+		return nil
+	}
 
-	runs, err := st.ListRuns(ctx, store.RunFilter{Kind: p.Kind, LaunchID: p.LaunchID, Limit: 200})
+	filter := store.RunFilter{Kind: p.Kind, LaunchID: p.LaunchID, Limit: _compareRuns}
+	if p.LaunchID == "" {
+		filter.Role = p.Role
+	}
+	runs, err := st.ListRuns(ctx, filter)
 	if err != nil {
 		return err
 	}
@@ -144,19 +157,15 @@ func (p *diffPage) fill(ctx context.Context, st *store.Store) error {
 		}
 	}
 	p.RoleRuns = byRole[p.Role]
-
-	baseline, err := st.GetBaseline(ctx, p.Kind, p.Role)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	if p.BaseID == "" && p.CandID == "" && len(p.RoleRuns) >= 2 {
-		p.CandID = p.RoleRuns[0].ID
-		if baseline == "" || baseline == p.CandID {
-			p.BaseID = p.RoleRuns[1].ID
+	for _, rn := range picked { // one older than the listed runs
+		if !slices.ContainsFunc(p.RoleRuns, func(r store.RunSummary) bool { return r.ID == rn.ID }) {
+			p.RoleRuns = append(p.RoleRuns, rn)
 		}
 	}
-	if p.BaseID == "" && p.CandID != "" && baseline != p.CandID {
-		p.BaseID = baseline
+	slices.SortStableFunc(p.RoleRuns, func(a, b store.RunSummary) int { return b.StartedAt.Compare(a.StartedAt) })
+
+	if p.BaseID == "" && p.CandID == "" && len(p.RoleRuns) >= 2 {
+		p.BaseID, p.CandID = p.RoleRuns[1].ID, p.RoleRuns[0].ID
 	}
 	if p.BaseID == "" || p.CandID == "" {
 		return nil
@@ -320,14 +329,11 @@ tr.dimmed td { pointer-events: none; }
 .badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
 .badge.bad { background: var(--bad-bg); color: var(--bad-fg); }
 .badge.warn { background: var(--warn-bg); color: var(--warn-fg); }
-.badge.base { background: var(--accent-soft); color: var(--accent); }
 .badge.flow { background: #ede9fe; color: #5b21b6; }
 @media (prefers-color-scheme: dark) { .badge.flow { background: #3b0764; color: #ddd6fe; } }
 .badge.role { background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
 .btn { display: inline-block; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--fg); text-decoration: none; font-size: 12px; font-weight: 600; cursor: pointer; }
 .btn:hover { border-color: var(--accent); color: var(--accent); }
-.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-.btn.primary:disabled { opacity: .45; cursor: not-allowed; }
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0; flex-wrap: wrap; }
 .picker { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--panel); padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); }
 .picker label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; text-transform: uppercase; color: var(--muted); flex: 1; min-width: 240px; }
@@ -355,17 +361,13 @@ var runTmpl = template.Must(template.New("run").Funcs(funcMap).Parse(`{{define "
 <body>
 <header>
   <div>
-    <h1>{{.Summary.Model}} <span class="muted small">({{.Summary.Effort}})</span> {{if .Summary.FlowRole}}<span class="badge flow">flow: {{.Summary.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}} {{if .Summary.IsBaseline}}<span class="badge base">★ baseline</span>{{end}}</h1>
+    <h1>{{.Summary.Model}} <span class="muted small">({{.Summary.Effort}})</span> {{if .Summary.FlowRole}}<span class="badge flow">flow: {{.Summary.FlowRole}}</span>{{else}}<span class="badge role">basic</span>{{end}}</h1>
     <div class="muted small">{{.Summary.CaseKind}} {{.Summary.Role}} · {{.Summary.Harness}} · {{.Summary.StartedAt.Format "Jan 02 15:04"}} · <code>{{.Summary.ID}}</code></div>
     <div class="muted small">{{.ReportedModel}}</div>
   </div>
   <nav>
     <a href="{{home .Summary.CaseKind}}">← All Runs</a>
-    {{if and .RoleBaseline (ne .RoleBaseline .Summary.ID)}}
-      <a class="btn primary" href="/diff?role={{.Summary.Role}}&base={{.RoleBaseline}}&cand={{.Summary.ID}}">Compare vs baseline →</a>
-    {{else}}
-      <a class="btn" href="/diff?role={{.Summary.Role}}&cand={{.Summary.ID}}">Compare →</a>
-    {{end}}
+    <a class="btn" href="/diff?role={{.Summary.Role}}&cand={{.Summary.ID}}">Compare →</a>
   </nav>
 </header>
 <div class="cards">
@@ -451,19 +453,21 @@ var diffTmpl = template.Must(template.New("diff").Funcs(funcMap).Parse(`<!doctyp
   <input type="hidden" name="role" value="{{.Role}}">
   <label>Base ({{.Role}})
     <select name="base" onchange="this.form.submit()">
+      {{if not .BaseID}}<option value="" selected>Pick a run</option>{{end}}
       {{range .RoleRuns}}
-      <option value="{{.ID}}" {{if eq .ID $.BaseID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}}{{inclJudge .CostIncludesJudge}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
+      <option value="{{.ID}}" {{if eq .ID $.BaseID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}}{{inclJudge .CostIncludesJudge}} · {{sec .AvgWallMS}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
       {{end}}
     </select>
   </label>
   <label>Candidate ({{.Role}})
     <select name="cand" onchange="this.form.submit()">
+      {{if not .CandID}}<option value="" selected>Pick a run</option>{{end}}
       {{range .RoleRuns}}
-      <option value="{{.ID}}" {{if eq .ID $.CandID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}}{{inclJudge .CostIncludesJudge}} · {{sec .AvgWallMS}}{{if .IsBaseline}} ★{{end}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
+      <option value="{{.ID}}" {{if eq .ID $.CandID}}selected{{end}}>{{.Model}} ({{.Effort}}) · {{if .FlowRole}}flow:{{.FlowRole}}{{else}}basic{{end}} · {{.Passes}}/{{.ValidTrials}} · {{printf "%.1f" .MeanScore}} · {{money .TotalCostUSD}}{{inclJudge .CostIncludesJudge}} · {{sec .AvgWallMS}} [{{.StartedAt.Format "Jan 02 15:04"}}]</option>
       {{end}}
     </select>
   </label>
-  <a class="btn" href="/diff?role={{.Role}}&base={{.CandID}}&cand={{.BaseID}}" title="Swap Base and Candidate">⇄ Swap</a>
+  {{if and .BaseID .CandID}}<a class="btn" href="/diff?role={{.Role}}&base={{.CandID}}&cand={{.BaseID}}" title="Swap Base and Candidate">⇄ Swap</a>{{end}}
 </form>
 {{end}}
 {{if .Error}}<p class="badge bad">{{.Error}}</p>{{end}}

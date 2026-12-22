@@ -1,7 +1,7 @@
 # flow-eval
 
 Lightweight, self-contained evaluation runner for coding, code review, and visual-diff agents.
-All runs, trials, grades, and baselines are stored in a local SQLite database (`data/eval.db`), with structured CLI output (`--json` supported) and a local web UI (`flow-eval serve`) for side-by-side diffs.
+All runs, trials, and grades are stored in a local SQLite database (`data/eval.db`), with structured CLI output (`--json` supported) and a local web UI (`flow-eval serve`) for side-by-side diffs.
 
 ## Quick start
 
@@ -26,8 +26,6 @@ go build -o flow-eval ./cmd/flow-eval
 # Browse runs and compare any two runs side by side
 ./flow-eval list
 ./flow-eval show <run-id>
-./flow-eval baseline set <run-id>
-./flow-eval diff <cand-id>              # compares against the baseline of its case kind and role
 ./flow-eval diff <base-id> <cand-id>    # compares any two runs of the same case kind and role
 
 # Launch the local SQLite-backed web dashboard & diff viewer
@@ -39,10 +37,9 @@ go build -o flow-eval ./cmd/flow-eval
 | Command | Purpose |
 |---|---|
 | `run` | Execute the cases of `--cases-kind generic\|prod\|all` (default `generic`) against `--harness claude\|agy` and store results + runtime prompt snapshots in SQLite. One command is one launch: it records every suite, first without flow (the basic prompts) and then with flow (`review-primary`, `implementer`, `visual-verify`). `--role impl\|review\|visual` narrows it to one suite, `--cases` to some cases, `--flow` to the flow side, and `--flow=false` to the basic side. `--flow-role <name>` (`implementer`, `review-primary`, `review-test-proof` or `visual-verify`) and `--prompt <path>` run one side of the suite named by `--role`. `/flow` prompts are captured live from `--agents ../agents` at run time and saved verbatim. Review cases are graded by a judge model (`--judge-harness`, `--judge-model`, `--judge-effort`; default `claude`, `sonnet`, `low`), stored with the run. A cancelled launch keeps what it scored and is marked interrupted. |
-| `list` | List recorded runs with case kind, pass rate, mean score, model cost, judge cost, average wall time, and baseline badge. Supports `--cases-kind`, `--role` and `--json`. |
+| `list` | List recorded runs with case kind, pass rate, mean score, model cost, judge cost, and average wall time. Supports `--cases-kind`, `--role` and `--json`. |
 | `show <run-id>` | Print structured run summary, the judge and its cost, and per-case results, with the run's turns, tool calls, cached and thinking tokens, time split and exact model. Supports `--json`, which holds every trial's tool calls. |
-| `diff [<base>] <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Refuses runs of different roles or case kinds. Exits `0` (same/improved), `1` (regressed), or `2` (error, no shared or no scored cases, or `--strict` case mismatch). |
-| `baseline set <run-id>` | Mark a run as the baseline for its case kind and role. |
+| `diff <base> <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Refuses runs of different roles or case kinds. Exits `0` (same/improved), `1` (regressed), or `2` (error, no shared or no scored cases, or `--strict` case mismatch). |
 | `delete <run-id>` | Delete a run and its trials from SQLite. |
 | `serve` | Serve the local web UI (`/` for generic cases, `/prod` for prod cases, `/runs/{id}`, `/diff`, `/api/runs`, `/api/diff`) from SQLite and the cases under `--root`. |
 | `cases` | List and validate all cases under `cases/`. Supports `--cases-kind`, `--role` and `--json`. |
@@ -54,6 +51,8 @@ The Generic and Prod pages show the same thing for their own cases, and are neve
 - **Health**: the share of cases passing, by each case's latest scored result per model and flow side. A partial run updates only the cases it ran. With `-k` above 1 a case passes when more than half of its scored trials pass. A model drops out when it has not run in the 30 days before the latest counted run, and a deleted case no longer counts.
 - **Chart**: health after each run, in total or per suite and model.
 - **Runs**: one row per launch, without and with flow side by side, compared with the previous scored result of the same case, model and side. Inside an expanded run, each suite has an **Open run** link per side to that run's page (`/runs/{id}`: cases, trials, the judge's verdict, what the agent did, output, patch and log), which links back. Time and price changes are named from 20% up. A run of a custom `--prompt` or of `review-test-proof` is listed with a note naming it, compared only with earlier runs of the same prompt or role, and left out of health and the charts.
+
+**Compare runs** (`/diff`) compares any two runs of the same case kind and role, picked from two lists. It opens on the two newest; opened from a run's page, it has that run as the candidate and waits for you to pick the base.
 
 A page shows the latest 200 launches. Runs recorded before launches existed are generic; those of different suites with the same harness, model, effort and flow side that started within 10 minutes are shown as one launch.
 

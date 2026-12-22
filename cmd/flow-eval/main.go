@@ -37,10 +37,9 @@ type command struct {
 
 var commands = []command{
 	{"run", "run eval cases, without and with flow, and store results in SQLite", runCmd},
-	{"list", "list recorded runs with pass rate, score, cost, and baseline", listCmd},
+	{"list", "list recorded runs with pass rate, score, and cost", listCmd},
 	{"show", "show structured summary and per-case results for a run", showCmd},
-	{"diff", "compare two runs (or a run against the baseline of its case kind and role)", diffCmd},
-	{"baseline", "baseline set <run-id>: mark a run as the baseline of its case kind and role", baselineCmd},
+	{"diff", "compare two runs of the same case kind and role", diffCmd},
 	{"delete", "delete <run-id>: remove a run and its trials from SQLite", deleteCmd},
 	{"serve", "start local web UI for browsing runs and side-by-side diffs", serveCmd},
 	{"cases", "list and validate eval cases", casesCmd},
@@ -348,8 +347,8 @@ func diffCmd(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() < 1 || fs.NArg() > 2 {
-		fmt.Fprintln(os.Stderr, "usage: flow-eval diff [--margin 2.0] [--strict] [--json] [<base-id>] <cand-id>")
+	if fs.NArg() != 2 {
+		fmt.Fprintln(os.Stderr, "usage: flow-eval diff [--margin 2.0] [--strict] [--json] <base-id> <cand-id>")
 		return 2
 	}
 	st, err := store.Open(*dbPath)
@@ -359,25 +358,7 @@ func diffCmd(args []string) int {
 	}
 	defer st.Close()
 
-	ctx := context.Background()
-	var baseID, candID string
-	if fs.NArg() == 1 {
-		candID = fs.Arg(0)
-		detail, err := st.GetRun(ctx, candID)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "flow-eval diff: %v\n", err)
-			return 2
-		}
-		baseID, err = st.GetBaseline(ctx, detail.Summary.CaseKind, detail.Summary.Role)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "flow-eval diff: %v (pass both <base-id> and <cand-id>)\n", err)
-			return 2
-		}
-	} else {
-		baseID, candID = fs.Arg(0), fs.Arg(1)
-	}
-
-	diff, err := st.DiffRuns(ctx, baseID, candID, *margin)
+	diff, err := st.DiffRuns(context.Background(), fs.Arg(0), fs.Arg(1), *margin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "flow-eval diff: %v\n", err)
 		return 2
@@ -404,32 +385,6 @@ func diffCmd(args []string) int {
 	default:
 		return 0
 	}
-}
-
-func baselineCmd(args []string) int {
-	fs := flag.NewFlagSet("baseline", flag.ContinueOnError)
-	dbPath := fs.String("db", defaultDB, "SQLite database path")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() != 2 || fs.Arg(0) != "set" {
-		fmt.Fprintln(os.Stderr, "usage: flow-eval baseline set <run-id>")
-		return 2
-	}
-	st, err := store.Open(*dbPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "flow-eval baseline: %v\n", err)
-		return 2
-	}
-	defer st.Close()
-
-	suite, err := st.SetBaseline(context.Background(), fs.Arg(1), time.Now())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "flow-eval baseline: %v\n", err)
-		return 2
-	}
-	fmt.Printf("baseline for %s set to %s\n", suite, fs.Arg(1))
-	return 0
 }
 
 func deleteCmd(args []string) int {
