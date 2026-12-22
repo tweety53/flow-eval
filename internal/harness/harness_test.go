@@ -48,3 +48,12 @@ func TestParseAgyJSON(t *testing.T) {
 		t.Fatal("expected error for non-SUCCESS status")
 	}
 }
+
+func TestEstimateCostOrdering(t *testing.T) {
+	carbon := EstimateCost("gemini-4-carbon-low", 1_000_000, 0, 1_000_000)
+	neon := EstimateCost("gemini-4-neon-low", 1_000_000, 0, 1_000_000)
+	hydrogen := EstimateCost("gemini-4-hydrogen-low", 1_000_000, 0, 1_000_000)
+	if !(carbon > neon && neon > hydrogen) {
+		t.Fatalf("expected carbon > neon > hydrogen, got carbon=%.2f neon=%.2f hydrogen=%.2f", carbon, neon, hydrogen)
+	}
+}

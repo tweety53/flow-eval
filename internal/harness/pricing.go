@@ -9,22 +9,23 @@ type tokenRates struct {
 	output    float64 // USD per 1M output/thinking tokens
 }
 
-// _rates lists approximate USD-per-1M-token rates used when a harness CLI does not report cost_usd.
+// _rates lists standard PAYG USD-per-1M-token rates used when a harness CLI does not report cost_usd.
 var _rates = []tokenRates{
-	{"claude-opus", 15.0, 1.5, 75.0},
-	{"opus", 15.0, 1.5, 75.0},
-	{"claude-sonnet", 3.0, 0.3, 15.0},
-	{"sonnet", 3.0, 0.3, 15.0},
-	{"claude-haiku", 0.8, 0.08, 4.0},
-	{"haiku", 0.8, 0.08, 4.0},
-	{"gemini-4-neon", 2.5, 0.25, 15.0},
-	{"gemini-pro", 2.5, 0.25, 15.0},
-	{"gemini-4-carbon", 0.5, 0.05, 3.0},
-	{"gemini-helium", 0.3, 0.03, 1.5},
-	{"gemini-4-hydrogen", 0.15, 0.015, 0.6},
+	{"claude-opus", 4.0, 0.2, 20.0},
+	{"opus", 4.0, 0.2, 20.0},
+	{"claude-sonnet", 2.0, 0.1, 10.0},
+	{"sonnet", 2.0, 0.1, 10.0},
+	{"claude-haiku", 0.1, 0.01, 0.5},
+	{"haiku", 0.1, 0.01, 0.5},
+	{"gemini-4-carbon", 4.0, 0.2, 20.0},
+	{"gemini-4-neon", 3.0, 0.15, 15.0},
+	{"gemini-pro-orchestrator-neon", 3.0, 0.15, 15.0},
+	{"gemini-pro-orchestrator", 4.0, 0.2, 20.0},
+	{"gemini-helium", 1.5, 0.075, 7.5},
+	{"gemini-4-hydrogen", 1.5, 0.075, 7.5},
 }
 
-var _defaultRates = tokenRates{input: 1.25, cacheRead: 0.15, output: 5.0}
+var _defaultRates = tokenRates{input: 2.0, cacheRead: 0.1, output: 10.0}
 
 // EstimateCost computes estimated USD cost from token counts and model name.
 func EstimateCost(model string, uncachedInput, cacheRead, output int64) float64 {
