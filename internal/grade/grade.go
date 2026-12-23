@@ -110,6 +110,7 @@ A label is matched when the report names the same departure in the same place, i
 A label that names several departures is matched when the report names any of them.
 Several findings about one label match it once, and none of them is a false positive.
 A finding about something the notes say is test data, state or otherwise not a defect counts neither as a match nor as a false positive.
+A finding that only restates the result (side effect) of a labelled defect, or of a difference the notes say is not a defect, is not a false positive.
 Any other finding that no label covers is a false positive. A bare statement that the images differ matches nothing.
 Return ONLY valid JSON matching this schema (no markdown fences, no commentary):
 {"matched":["D1"],"missed":["D2"],"false_positives":["short description of any finding no label covers"],"summary":"one-line grade summary"}

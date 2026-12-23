@@ -259,3 +259,14 @@ func TestHarnessJudge_PromptExemptsMissingTestFindings(t *testing.T) {
 		}
 	}
 }
+
+func TestHarnessJudge_VisualPromptExemptsSideEffectFindings(t *testing.T) {
+	h := &promptHarness{}
+	if _, _, err := (HarnessJudge{Harness: h}).GradeVisual(t.Context(), "notes", cases.ReviewLabels{}, "report"); err != nil {
+		t.Fatalf("GradeVisual: %v", err)
+	}
+	rule := "A finding that only restates the result (side effect) of a labelled defect, or of a difference the notes say is not a defect, is not a false positive."
+	if !strings.Contains(h.prompt, rule) {
+		t.Errorf("judge prompt lacks %q", rule)
+	}
+}
