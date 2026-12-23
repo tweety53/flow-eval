@@ -14,7 +14,7 @@ import (
 
 // Resolved is the runtime-captured prompt snapshot for a run.
 type Resolved struct {
-	Name string // human-readable source, e.g. "prompts/review.md" or "agents@5b6f316c0:skills/flow/reviewers.md#primary"
+	Name string // human-readable source, e.g. "prompts/review.md" or "agents@5b6f316c0:skills/flow/review-primary.md"
 	Hash string // hex SHA256 of Text
 	Text string // exact prompt template text stored in SQLite
 }
@@ -44,8 +44,9 @@ func IsCustom(role, name string) bool {
 
 // Resolve captures the prompt text at run time:
 //   - If customPath is set, reads customPath verbatim.
-//   - Else if flowRole is set, reads the live /flow prompt file(s) from agentsDir, stamps the
-//     agents git commit SHA (plus -dirty if modified), and appends the eval input/output envelope.
+//   - Else if flowRole is set, reads the live /flow prompt file from agentsDir up to its
+//     "## In /flow" line, stamps the agents git commit SHA (plus -dirty if modified), and appends
+//     the eval input/output envelope.
 //   - Else reads the basic prompt at filepath.Join(promptsDir, role+".md").
 func Resolve(role, flowRole, customPath, promptsDir, agentsDir string) (Resolved, error) {
 	if customPath != "" {
@@ -72,14 +73,11 @@ func resolveFlow(role, flowRole, agentsDir string) (Resolved, error) {
 	}
 	sha := gitStamp(agentsDir)
 
-	var files []string
-	var suffix string
-	var label string
+	var file, suffix string
 
 	switch flowRole {
 	case "implementer":
-		files = []string{"skills/flow/implementers/implement.md"}
-		label = "skills/flow/implementers/implement.md"
+		file = "skills/flow/worker-brief.md"
 		suffix = `
 ---
 ## Task: {{.Title}}
@@ -89,9 +87,7 @@ func resolveFlow(role, flowRole, agentsDir string) (Resolved, error) {
 Edit files directly in the current working directory (already an isolated workspace on branch ` + "`eval-trial`" + `; do NOT create a separate git worktree) and run the project's tests before finishing.
 `
 	case "review-primary", "review-test-proof":
-		lens := strings.TrimPrefix(flowRole, "review-")
-		files = []string{"skills/flow/reviewers/common.md", "skills/flow/reviewers/" + lens + ".md"}
-		label = "skills/flow/reviewers/" + lens + ".md"
+		file = "skills/flow/" + flowRole + ".md"
 		suffix = `
 ---
 ## Eval Output Format
@@ -103,8 +99,7 @@ Return ONLY valid JSON matching this schema:
 ` + "```diff\n{{.Diff}}\n```" + `
 `
 	case "visual-verify":
-		files = []string{"skills/flow/visual/verifier.md"}
-		label = "skills/flow/visual/verifier.md"
+		file = "skills/flow/visual-verifier.md"
 		suffix = `
 ---
 ## Pair to Compare
@@ -118,21 +113,18 @@ Return ONLY valid JSON matching this schema:
 		return Resolved{}, fmt.Errorf("unknown --flow-role %q for role %q", flowRole, role)
 	}
 
-	var b strings.Builder
-	for i, rel := range files {
-		raw, err := os.ReadFile(filepath.Join(agentsDir, filepath.FromSlash(rel)))
-		if err != nil {
-			return Resolved{}, fmt.Errorf("capture flow prompt %s from %s: %w", rel, agentsDir, err)
-		}
-		if i > 0 {
-			b.WriteString("\n\n")
-		}
-		b.Write(raw)
+	raw, err := os.ReadFile(filepath.Join(agentsDir, filepath.FromSlash(file)))
+	if err != nil {
+		return Resolved{}, fmt.Errorf("capture flow prompt %s from %s: %w", file, agentsDir, err)
 	}
-	b.WriteString(suffix)
+	// The heading starts the rules that only make sense inside /flow.
+	general, _, found := strings.Cut("\n"+string(raw), "\n## In /flow\n")
+	if !found {
+		return Resolved{}, fmt.Errorf("capture flow prompt %s from %s: no %q line", file, agentsDir, "## In /flow")
+	}
 
-	name := fmt.Sprintf(_flowPrefix+"%s:%s", sha, label)
-	return wrap(name, b.String()), nil
+	name := fmt.Sprintf(_flowPrefix+"%s:%s", sha, file)
+	return wrap(name, strings.TrimPrefix(general, "\n")+suffix), nil
 }
 
 func wrap(name, text string) Resolved {

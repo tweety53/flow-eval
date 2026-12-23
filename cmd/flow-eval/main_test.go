@@ -33,10 +33,9 @@ func writeCases(t *testing.T) runOptions {
 	dir := t.TempDir()
 	files := map[string]string{
 		"prompts/review.md": "basic review", "prompts/visual.md": "basic visual", "custom.md": "custom",
-		"agents/skills/flow/reviewers/common.md":     "common",
-		"agents/skills/flow/reviewers/primary.md":    "primary",
-		"agents/skills/flow/reviewers/test-proof.md": "test proof",
-		"agents/skills/flow/visual/verifier.md":      "verifier",
+		"agents/skills/flow/review-primary.md":    "primary\n## In /flow\n",
+		"agents/skills/flow/review-test-proof.md": "test proof\n## In /flow\n",
+		"agents/skills/flow/visual-verifier.md":   "verifier\n## In /flow\n",
 	}
 	for _, id := range []string{"r1", "r2"} {
 		base := "cases/generic/review/" + id

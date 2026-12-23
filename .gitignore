@@ -8,3 +8,4 @@ spectre/changes/
 /flow-eval
 .DS_Store
 .flow/sdd/
+.flow/changes/

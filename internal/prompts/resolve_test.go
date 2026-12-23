@@ -19,49 +19,63 @@ func TestResolveBasicAndFlow(t *testing.T) {
 		t.Fatalf("unexpected basic: %+v", basic)
 	}
 
+	aDir := writeFlowPrompts(t, map[string]string{
+		"worker-brief.md":    "# Implementer\n",
+		"review-primary.md":  "# Primary Lens\n",
+		"visual-verifier.md": "# Visual Lens\n",
+	})
+	for _, tt := range []struct{ role, flowRole, file, want string }{
+		{"impl", "implementer", "skills/flow/worker-brief.md", "# Implementer\n"},
+		{"review", "review-primary", "skills/flow/review-primary.md", "# Primary Lens\n"},
+		{"visual", "visual-verify", "skills/flow/visual-verifier.md", "# Visual Lens\n"},
+	} {
+		got, err := Resolve(tt.role, tt.flowRole, "", pDir, aDir)
+		if err != nil {
+			t.Fatalf("Resolve(%s): %v", tt.flowRole, err)
+		}
+		if !strings.HasSuffix(got.Name, ":"+tt.file) {
+			t.Errorf("Resolve(%s) name = %q, want %s", tt.flowRole, got.Name, tt.file)
+		}
+		if !strings.HasPrefix(got.Text, tt.want+"---\n") || strings.Contains(got.Text, "pipeline rules") {
+			t.Errorf("Resolve(%s) text = %q, want only %q above the envelope", tt.flowRole, got.Text, tt.want)
+		}
+	}
+}
+
+// writeFlowPrompts creates an agents checkout whose /flow prompts hold the given text above the
+// pipeline rules.
+func writeFlowPrompts(t *testing.T, files map[string]string) string {
+	t.Helper()
 	aDir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(aDir, "skills", "flow", "reviewers"), 0o755)
-	_ = os.MkdirAll(filepath.Join(aDir, "skills", "flow", "implementers"), 0o755)
-	_ = os.MkdirAll(filepath.Join(aDir, "skills", "flow", "visual"), 0o755)
-	_ = os.WriteFile(filepath.Join(aDir, "skills", "flow", "reviewers", "common.md"), []byte("# Common Rules\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(aDir, "skills", "flow", "reviewers", "primary.md"), []byte("# Primary Lens\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(aDir, "skills", "flow", "visual", "verifier.md"), []byte("# Visual Lens\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(aDir, "skills", "flow", "implementers", "implement.md"), []byte("# Pure Implementer\n"), 0o644)
+	dir := filepath.Join(aDir, "skills", "flow")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text+"## In /flow\n\npipeline rules\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return aDir
+}
 
-	fl, err := Resolve("review", "review-primary", "", pDir, aDir)
-	if err != nil {
-		t.Fatalf("Resolve flow: %v", err)
+// A renamed heading must not feed the pipeline rules into an eval.
+func TestResolveFlowPromptWithoutHeading(t *testing.T) {
+	aDir := writeFlowPrompts(t, nil)
+	p := filepath.Join(aDir, "skills", "flow", "review-primary.md")
+	if err := os.WriteFile(p, []byte("# Primary\n\n## In /flow runs\n\npipeline rules\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(fl.Name, "skills/flow/reviewers/primary.md") {
-		t.Fatalf("unexpected flow name: %q", fl.Name)
-	}
-	if !strings.Contains(fl.Text, "# Common Rules") || !strings.Contains(fl.Text, "# Primary Lens") {
-		t.Fatalf("flow text missing common or lens content: %q", fl.Text)
-	}
-
-	implP, err := Resolve("impl", "implementer", "", pDir, aDir)
-	if err != nil || !strings.Contains(implP.Text, "# Pure Implementer") {
-		t.Fatalf("Resolve impl: %+v err=%v", implP, err)
-	}
-	visP, err := Resolve("visual", "visual-verify", "", pDir, aDir)
-	if err != nil || !strings.Contains(visP.Text, "# Visual Lens") {
-		t.Fatalf("Resolve visual: %+v err=%v", visP, err)
+	_, err := Resolve("review", "review-primary", "", "", aDir)
+	if err == nil || !strings.Contains(err.Error(), "skills/flow/review-primary.md") || !strings.Contains(err.Error(), "## In /flow") {
+		t.Fatalf("Resolve error = %v, want the file and the missing heading named", err)
 	}
 }
 
 // A flow review role reads its prompt from the agents checkout, so every reviewer
 // that checkout ships must resolve and a deleted one must be refused by name.
 func TestResolveReviewRoles(t *testing.T) {
-	aDir := t.TempDir()
-	dir := filepath.Join(aDir, "skills", "flow", "reviewers")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"common", "primary", "test-proof"} {
-		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte("# "+name+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	aDir := writeFlowPrompts(t, map[string]string{"review-primary.md": "# primary\n", "review-test-proof.md": "# test-proof\n"})
 	tests := []struct {
 		role    string
 		want    string
@@ -83,8 +97,8 @@ func TestResolveReviewRoles(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Resolve(%s): %v", tt.role, err)
 			}
-			if !strings.HasPrefix(got.Text, "# common\n") || !strings.Contains(got.Text, tt.want) {
-				t.Errorf("Resolve(%s) text = %q, want common then %q", tt.role, got.Text, tt.want)
+			if !strings.HasPrefix(got.Text, tt.want) {
+				t.Errorf("Resolve(%s) text = %q, want it to start with %q", tt.role, got.Text, tt.want)
 			}
 		})
 	}
@@ -93,7 +107,7 @@ func TestResolveReviewRoles(t *testing.T) {
 func TestIsCustom(t *testing.T) {
 	for name, want := range map[string]bool{
 		"prompts/review.md": false,
-		"agents@29c1a0a5f:skills/flow/reviewers/primary.md": false,
+		"agents@29c1a0a5f:skills/flow/review-primary.md": false,
 		"prompts/visual.md":  true, // another role's prompt
 		"/tmp/experiment.md": true,
 	} {
