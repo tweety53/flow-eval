@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,7 +26,7 @@ func TestStoreLifecycleAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	baseRun := Run{
@@ -104,7 +105,7 @@ func TestDiffRunsInfraAndZeroMargin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	_ = st.CreateRun(ctx, Run{ID: "b", Role: "review", Harness: "claude", Model: "sonnet", Effort: "low", K: 1, StartedAt: now})
@@ -154,7 +155,7 @@ func openTemp(t *testing.T) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
+	closeAtEnd(t, st)
 	return st
 }
 
@@ -282,7 +283,9 @@ func TestOpen_RefusesADatabaseOfAnotherSchema(t *testing.T) {
 			}
 			st, err := Open(path)
 			if err == nil {
-				st.Close()
+				if err := st.Close(); err != nil {
+					t.Error(err)
+				}
 			}
 			if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), path) {
 				t.Errorf("err = %v, want ErrSchema naming the file", err)
@@ -308,7 +311,7 @@ func TestOpen_KeepsWhatWasRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	if d, err := st.GetRun(t.Context(), "kept"); err != nil || len(d.Trials) != 1 {
 		t.Errorf("run = %+v, %v, want it kept with its trial", d, err)
 	}
@@ -482,7 +485,7 @@ func TestHistory_NarrowsToOneCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	for i, r := range []struct {
 		id, role string
@@ -525,7 +528,7 @@ func TestReportedModels_ReadsNoTrialRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }() // rows.Err reports what matters
 	var plan strings.Builder
 	for rows.Next() {
 		var id, parent, unused int
@@ -538,4 +541,14 @@ func TestReportedModels_ReadsNoTrialRows(t *testing.T) {
 	if !strings.Contains(plan.String(), "t USING COVERING INDEX idx_trials_reported") {
 		t.Errorf("plan:\n%s", plan.String())
 	}
+}
+
+// closeAtEnd closes c when the test ends and fails the test if that fails.
+func closeAtEnd(t testing.TB, c io.Closer) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 }

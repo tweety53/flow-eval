@@ -59,7 +59,7 @@ func TestPages_ShowTheJudge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	root := t.TempDir()
 	dir := filepath.Join(root, "generic", "review", "leak")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -147,7 +147,7 @@ func TestPages_GradeVisualDefects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	for i, r := range []struct {
 		id, judge string
 		trial     store.Trial
@@ -208,7 +208,9 @@ func TestPages_GradeVisualDefects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	WriteRunDiff(&diff, d)
+	if err := WriteRunDiff(&diff, d); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(diff.String(), _verdictOnlyNote) {
 		t.Errorf("diff does not say the runs were graded apart:\n%s", diff.String())
 	}
@@ -295,12 +297,18 @@ func TestLoadDefects_LogsAnInvalidCase(t *testing.T) {
 func TestTerminal_ShowsPrices(t *testing.T) {
 	judge := store.Cost{JudgeCostUSD: 0.25}
 	var list, show, diff strings.Builder
-	WriteRunList(&list, []store.RunSummary{{Role: "review", TotalCostUSD: 1, Cost: judge}, {Role: "impl", TotalCostUSD: 2}})
-	WriteRunDetail(&show, store.RunDetail{
+	if err := WriteRunList(&list, []store.RunSummary{{Role: "review", TotalCostUSD: 1, Cost: judge}, {Role: "impl", TotalCostUSD: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteRunDetail(&show, store.RunDetail{
 		Summary: store.RunSummary{Role: "review", JudgeHarness: "agy", JudgeModel: "opus", JudgeEffort: "high", PromptName: "p.md", PromptHash: "0123456789", TotalCostUSD: 1, Cost: judge},
 		Cases:   []store.CaseSummary{{CaseID: "c", TotalCostUSD: 3, Cost: judge}},
-	})
-	WriteRunDiff(&diff, store.RunDiff{CostDeltaUSD: 1, Cases: []store.CaseDiff{{CaseID: "c", CostDeltaUSD: -3}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteRunDiff(&diff, store.RunDiff{CostDeltaUSD: 1, Cases: []store.CaseDiff{{CaseID: "c", CostDeltaUSD: -3}}}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ name, out, want string }{
 		{"list", list.String(), `\$1\.0000 +\$0\.2500 `},
 		{"list without a judge", list.String(), `\$2\.0000 +- `},
@@ -314,5 +322,19 @@ func TestTerminal_ShowsPrices(t *testing.T) {
 		if !regexp.MustCompile(tc.want).MatchString(tc.out) {
 			t.Errorf("%s misses %s:\n%s", tc.name, tc.want, tc.out)
 		}
+	}
+}
+
+func TestJudged_VisualRunNamingAHarnessWithoutAModel(t *testing.T) {
+	r := store.Run{Role: "visual", JudgeHarness: "agy"}
+	if got := judgeCost(r, store.Cost{JudgeCostUSD: 0.25}); got != "$0.2500" {
+		t.Errorf("cost = %q, want the judge's", got)
+	}
+	var show strings.Builder
+	if err := WriteRunDetail(&show, store.RunDetail{Summary: store.RunSummary{Role: "visual", JudgeHarness: "agy"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(show.String(), "Judge:    default model · agy") {
+		t.Errorf("show misses the judge:\n%s", show.String())
 	}
 }

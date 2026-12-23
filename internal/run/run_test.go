@@ -37,7 +37,7 @@ func TestExecuteVisualEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 
 	caseDir := filepath.Join(t.TempDir(), "visual", "c1")
 	_ = os.MkdirAll(caseDir, 0o755)
@@ -131,7 +131,9 @@ func TestExecute_ReturnsWhenCancelledWhileTrialsRun(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("Execute hangs after cancellation")
 		}
-		st.Close()
+		if err := st.Close(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -168,7 +170,7 @@ func TestLaunch_RecordsEverySuiteAndMarksTheOnesCutShort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := cancellingHarness{calls: new(atomic.Int64), after: 3, cancel: cancel}
@@ -214,7 +216,7 @@ func TestExecute_MarksARunCancelledDuringItsLastTrial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	id, err := Execute(ctx, Config{
@@ -240,12 +242,12 @@ func TestLaunch_StopsWhenAResultCannotBeStored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	closeAtEnd(t, db)
 	if _, err := db.Exec(`CREATE TRIGGER full BEFORE INSERT ON trials BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +292,7 @@ func TestExecute_KeepsTheJudgesPriceApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	for name, answer := range map[string]string{
 		"graded":               `{"matched":["D1"],"missed":[],"false_positives":[],"summary":"ok"}`,
 		"unreadable judgement": "no json here",
@@ -323,7 +325,7 @@ func TestLaunch_RefusesAnEmptyPromptBeforeAnyTrial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	h := cancellingHarness{calls: new(atomic.Int64)}
 	cfg := Config{
 		Role: "visual", Harness: h, Model: "m", Effort: "low", PromptName: "x.md", PromptText: "p", Store: st,
@@ -353,7 +355,7 @@ func TestExecute_DoesNotCallAFailedJudgeFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	id, err := Execute(t.Context(), Config{
 		Role: "review", Harness: fakeHarness{text: "report"}, Model: "m", Effort: "low", PromptText: "p", Store: st,
 		Cases: []cases.Case{reviewCase(t, "r1")}, Judge: grade.HarnessJudge{Harness: failingHarness{}, Model: "j", Effort: "low"},
@@ -385,7 +387,7 @@ func TestExecute_KeepsTheTraceOfAFailedTrial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	id, err := Execute(t.Context(), Config{
 		Role: "visual", Harness: cutHarness{}, Model: "alias", Effort: "low", PromptText: "p", Store: st,
 		Cases: []cases.Case{visualCase(t, "c1")},
@@ -419,7 +421,7 @@ func TestExecute_GradesTheDefectsAVisualTrialNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	id, err := Execute(t.Context(), Config{
 		Role: "visual", Harness: fakeHarness{text: `{"verdict":"mismatch","defects":["wrong icon"]}`}, Model: "m", Effort: "low", PromptText: "p", Store: st,
 		Cases: []cases.Case{mismatchCase(t, "c1")},
@@ -447,7 +449,7 @@ func TestExecute_PaysNoJudgeForAVerdictAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	id, err := Execute(t.Context(), Config{
 		Role: "visual", Harness: fakeHarness{text: `{"verdict":"match"}`}, Model: "m", Effort: "low", PromptText: "p", Store: st,
 		Cases: []cases.Case{visualCase(t, "right"), mismatchCase(t, "wrong")},

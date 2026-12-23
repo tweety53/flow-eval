@@ -139,7 +139,7 @@ func (j HarnessJudge) ask(ctx context.Context, prompt string) (ReviewJudgeOutput
 	if err != nil {
 		return ReviewJudgeOutput{}, 0, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }() // a leftover temp directory changes no result
 
 	resp, err := j.Harness.Run(ctx, harness.Request{
 		Prompt:       prompt,

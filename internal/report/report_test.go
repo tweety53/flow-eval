@@ -19,7 +19,7 @@ func TestReportFormattingAndWebHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	createRun(t, st, store.Run{ID: "r1", Role: "impl", Harness: "claude", Model: "sonnet", Effort: "low", K: 1, StartedAt: now})
@@ -32,7 +32,9 @@ func TestReportFormattingAndWebHandler(t *testing.T) {
 		t.Fatalf("DiffRuns: %v", err)
 	}
 	var buf bytes.Buffer
-	WriteRunDiff(&buf, diff)
+	if err := WriteRunDiff(&buf, diff); err != nil {
+		t.Fatal(err)
+	}
 	out := buf.String()
 	for _, want := range []string{"IMPROVED", "r1", "r2", "c1", "+100.0"} {
 		if !strings.Contains(out, want) {

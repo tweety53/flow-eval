@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -246,4 +247,14 @@ func TestRegrade_StopsWhenAGradeCannotBeStored(t *testing.T) {
 	if after := getRun(t, st); !reflect.DeepEqual(after, before) {
 		t.Errorf("run = %+v, want it unchanged", after)
 	}
+}
+
+// closeAtEnd closes c when the test ends and fails the test if that fails.
+func closeAtEnd(t testing.TB, c io.Closer) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 }

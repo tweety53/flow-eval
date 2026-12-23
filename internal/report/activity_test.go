@@ -1,6 +1,7 @@
 package report
 
 import (
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -55,7 +56,7 @@ func TestPages_ShowWhatTheAgentDid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	alias := trace.Trace{Totals: trace.Totals{Turns: new(int64(1)), ToolCalls: new(int64(0))}, ReportedModel: "gemini-4-neon-low"}
 	for i, r := range []struct {
 		id, harness string
@@ -104,7 +105,9 @@ func TestPages_ShowWhatTheAgentDid(t *testing.T) {
 func TestWriteRunDetail_ShowsWhatTheAgentDid(t *testing.T) {
 	tr := fullTrace()
 	var b strings.Builder
-	WriteRunDetail(&b, store.RunDetail{Totals: tr.Totals, Trials: []store.Trial{{Trace: tr}}})
+	if err := WriteRunDetail(&b, store.RunDetail{Totals: tr.Totals, Trials: []store.Trial{{Trace: tr}}}); err != nil {
+		t.Fatal(err)
+	}
 	if want := "Activity: 3 turns · 2 tool calls  |  88.0k cached · 164 thinking tokens  |  model 3.4s · tools 0.1s  |  exact model claude-sonnet-5-6\n"; !strings.Contains(b.String(), want) {
 		t.Errorf("detail misses %q:\n%s", want, b.String())
 	}
@@ -133,4 +136,14 @@ func TestReportedModel_NamesEachOnce(t *testing.T) {
 	if got := reportedModel("claude", trials); got != "exact model m1, m2" {
 		t.Errorf("model = %q", got)
 	}
+}
+
+// closeAtEnd closes c when the test ends and fails the test if that fails.
+func closeAtEnd(t testing.TB, c io.Closer) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 }

@@ -334,8 +334,7 @@ func open(path string) (*Store, error) {
 		err = checkSchema(db)
 	}
 	if err != nil {
-		db.Close()
-		return nil, err
+		return nil, errors.Join(err, db.Close())
 	}
 	return &Store{db: db}, nil
 }
@@ -347,8 +346,7 @@ func connect(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1) // SQLite serializes writers; one pooled connection avoids SQLITE_BUSY.
 	if _, err := db.Exec(`PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`); err != nil {
-		db.Close()
-		return nil, err
+		return nil, errors.Join(err, db.Close())
 	}
 	return db, nil
 }
@@ -368,7 +366,7 @@ func createFile(path string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }() // a leftover build directory holds nothing of value
 	built := filepath.Join(dir, "eval.db")
 	db, err := connect(built)
 	if err != nil {
@@ -450,7 +448,7 @@ func (s *Store) recordTrial(ctx context.Context, t Trial) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback() // no-op after Commit
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
 	var id int64
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO trials (
@@ -560,7 +558,7 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]RunSummary, error)
 	if err != nil {
 		return nil, fmt.Errorf("list runs: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }() // rows.Err reports what matters
 
 	var out []RunSummary
 	for rows.Next() {
@@ -601,7 +599,7 @@ func (s *Store) History(ctx context.Context, f HistoryFilter) ([]Launch, error) 
 	if err != nil {
 		return nil, fmt.Errorf("history runs: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }() // rows.Err reports what matters
 	var out []Launch
 	at := map[string][2]int{} // run id -> launch and run index
 	for rows.Next() {
@@ -632,7 +630,7 @@ func (s *Store) History(ctx context.Context, f HistoryFilter) ([]Launch, error) 
 	if err != nil {
 		return nil, fmt.Errorf("history trials: %w", err)
 	}
-	defer tRows.Close()
+	defer func() { _ = tRows.Close() }() // tRows.Err reports what matters
 	for tRows.Next() {
 		var t Trial
 		if err := tRows.Scan(append([]any{&t.RunID, &t.CaseID, &t.TrialNum, &t.Passed, &t.Score, &t.CostUSD, &t.WallMS,
@@ -670,7 +668,7 @@ func (s *Store) ReportedModels(ctx context.Context) ([]ReportedModel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list reported models: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }() // rows.Err reports what matters
 	var out []ReportedModel
 	for rows.Next() {
 		var m ReportedModel
@@ -729,7 +727,7 @@ func (s *Store) Trials(ctx context.Context, runID, caseID string) ([]Trial, erro
 	if err != nil {
 		return nil, fmt.Errorf("get trials %s: %w", runID, err)
 	}
-	defer tRows.Close()
+	defer func() { _ = tRows.Close() }() // tRows.Err reports what matters
 
 	var trials []Trial
 	for tRows.Next() {
@@ -774,7 +772,7 @@ func (s *Store) loadCalls(ctx context.Context, runID, caseID string, trials []Tr
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }() // rows.Err reports what matters
 	for rows.Next() {
 		var k key
 		var c trace.Call
@@ -975,7 +973,7 @@ func aggregateCases(trials []Trial) []CaseSummary {
 		var wallSum int64
 		for _, t := range ts {
 			cs.TotalCostUSD += t.CostUSD
-			cs.Cost.Add(t.Cost)
+			cs.Add(t.Cost)
 			cs.InputTokens += t.InputTokens
 			cs.OutputTokens += t.OutputTokens
 			cs.TotalTokens += t.InputTokens + t.OutputTokens

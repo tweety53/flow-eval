@@ -71,11 +71,12 @@ func dispatch(args []string) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: flow-eval <command> [flags]")
-	fmt.Fprintln(w, "\ncommands:")
+	var b strings.Builder
+	b.WriteString("usage: flow-eval <command> [flags]\n\ncommands:\n")
 	for _, c := range commands {
-		fmt.Fprintf(w, "  %-10s %s\n", c.name, c.summary)
+		fmt.Fprintf(&b, "  %-10s %s\n", c.name, c.summary)
 	}
+	_, _ = io.WriteString(w, b.String()) // a usage text that cannot be written has nowhere to be reported
 }
 
 // runOptions are the flags that decide which runs a launch holds.
@@ -224,7 +225,7 @@ func runCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
 		return 2
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
 	for i := range cfgs {
 		cfg := &cfgs[i]
@@ -260,7 +261,10 @@ func runCmd(args []string) int {
 			return 2
 		}
 		fmt.Println()
-		report.WriteRunDetail(os.Stdout, detail)
+		if err := report.WriteRunDetail(os.Stdout, detail); err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval run: %v\n", err)
+			return 2
+		}
 	}
 	return 0
 }
@@ -388,7 +392,7 @@ func listCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "flow-eval list: %v\n", err)
 		return 2
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
 	runs, err := st.ListRuns(context.Background(), store.RunFilter{Kind: *kind, Role: *role, Limit: *limit})
 	if err != nil {
@@ -402,7 +406,10 @@ func listCmd(args []string) int {
 		}
 		return 0
 	}
-	report.WriteRunList(os.Stdout, runs)
+	if err := report.WriteRunList(os.Stdout, runs); err != nil {
+		fmt.Fprintf(os.Stderr, "flow-eval list: %v\n", err)
+		return 2
+	}
 	return 0
 }
 
@@ -422,7 +429,7 @@ func showCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "flow-eval show: %v\n", err)
 		return 2
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
 	detail, err := st.GetRun(context.Background(), fs.Arg(0))
 	if err != nil {
@@ -436,7 +443,10 @@ func showCmd(args []string) int {
 		}
 		return 0
 	}
-	report.WriteRunDetail(os.Stdout, detail)
+	if err := report.WriteRunDetail(os.Stdout, detail); err != nil {
+		fmt.Fprintf(os.Stderr, "flow-eval show: %v\n", err)
+		return 2
+	}
 	return 0
 }
 
@@ -458,7 +468,7 @@ func diffCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "flow-eval diff: %v\n", err)
 		return 2
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
 	diff, err := st.DiffRuns(context.Background(), fs.Arg(0), fs.Arg(1), *margin)
 	if err != nil {
@@ -476,7 +486,10 @@ func diffCmd(args []string) int {
 			return 2
 		}
 	} else {
-		report.WriteRunDiff(os.Stdout, diff)
+		if err := report.WriteRunDiff(os.Stdout, diff); err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval diff: %v\n", err)
+			return 2
+		}
 	}
 	switch diff.Verdict {
 	case "regressed":
@@ -504,7 +517,7 @@ func deleteCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "flow-eval delete: %v\n", err)
 		return 2
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
 	if err := st.DeleteRun(context.Background(), fs.Arg(0)); err != nil {
 		fmt.Fprintf(os.Stderr, "flow-eval delete: %v\n", err)
@@ -531,7 +544,7 @@ func serveCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "flow-eval serve: %v\n", err)
 		return 2
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -583,12 +596,17 @@ func casesCmd(args []string) int {
 			return 2
 		}
 	} else {
-		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "KIND\tROLE\tID\tTITLE\tTAGS")
+		var rows strings.Builder
+		rows.WriteString("KIND\tROLE\tID\tTITLE\tTAGS\n")
 		for _, c := range valid {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Kind, c.Role, c.ID, c.Title, strings.Join(c.Tags, ","))
+			fmt.Fprintf(&rows, "%s\t%s\t%s\t%s\t%s\n", c.Kind, c.Role, c.ID, c.Title, strings.Join(c.Tags, ","))
 		}
-		tw.Flush()
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		_, err := io.WriteString(tw, rows.String())
+		if err := errors.Join(err, tw.Flush()); err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval cases: %v\n", err)
+			return 2
+		}
 	}
 	if len(invalid) > 0 {
 		for _, e := range invalid {

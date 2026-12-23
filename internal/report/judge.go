@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	json "encoding/json/v2"
 	"fmt"
 	"log/slog"
@@ -17,7 +18,7 @@ const (
 
 // judged reports whether a judge graded r. Visual runs from before their defects were graded name none.
 func judged(r store.Run) bool {
-	return r.Role == "review" || r.Role == "visual" && r.JudgeModel != ""
+	return r.Role == "review" || r.Role == "visual" && (r.JudgeHarness != "" || r.JudgeModel != "")
 }
 
 // verdictOnly reports whether t is a visual trial that passed on its verdict, with the defects it
@@ -60,7 +61,7 @@ func knownPart(c store.Cost, format func(float64) string) string {
 
 // judgeName is the model and effort of the judge that graded r.
 func judgeName(r store.Run) string {
-	return modelLabel(r.JudgeModel, r.JudgeEffort)
+	return cmp.Or(modelLabel(r.JudgeModel, r.JudgeEffort), "default model")
 }
 
 func money(v float64) string { return fmt.Sprintf("$%.4f", v) }

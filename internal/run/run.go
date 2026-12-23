@@ -224,7 +224,7 @@ func runTrial(ctx context.Context, cfg Config, tmpl *template.Template, runID st
 		t.Error = err.Error()
 		return t
 	}
-	defer os.RemoveAll(workDir)
+	defer func() { _ = os.RemoveAll(workDir) }() // a leftover temp directory changes no result
 
 	prompt, disableTools, err := preparePrompt(tctx, tmpl, c, workDir)
 	if err != nil {

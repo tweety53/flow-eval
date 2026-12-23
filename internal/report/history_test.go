@@ -205,7 +205,7 @@ func TestHistoryPages_KeepKindsApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	root := t.TempDir()
 	h := NewHandler(st, root)
 
@@ -689,7 +689,7 @@ func TestComparePage_PicksRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	for i, r := range []store.Run{
 		{ID: "g1", Role: "impl"}, {ID: "g2", Role: "impl"}, {ID: "g3", Role: "impl"},
 		{ID: "p1", Role: "impl", CaseKind: "prod"}, {ID: "p2", Role: "impl", CaseKind: "prod"},
@@ -740,7 +740,7 @@ func TestComparePage_ListsAPickedRunHoweverOld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	closeAtEnd(t, st)
 	create := func(id, role string, minute int) {
 		t.Helper()
 		r := store.Run{ID: id, Role: role, Harness: "agy", Model: "m", Effort: "low", K: 1,
@@ -780,7 +780,9 @@ func TestComparePage_ListsAPickedRunHoweverOld(t *testing.T) {
 func TestWriteRunDetail_SaysInterrupted(t *testing.T) {
 	var b strings.Builder
 	d := store.RunDetail{Summary: store.RunSummary{Run: store.Run{ID: "r", Interrupted: true}}}
-	WriteRunDetail(&b, d)
+	if err := WriteRunDetail(&b, d); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(b.String(), "[INTERRUPTED]") {
 		t.Errorf("detail = %q", b.String())
 	}
