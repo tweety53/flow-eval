@@ -257,28 +257,18 @@ func runTrial(ctx context.Context, cfg Config, tmpl *template.Template, runID st
 	defer gradeCancel()
 
 	var g grade.Result
-	switch c.Role {
-	case "impl":
+	if c.Role == "impl" {
 		g, err = grade.GradeImpl(gradeCtx, c, workDir)
-	case "review":
-		g, err = grade.GradeReview(gradeCtx, c, resp.Text, cfg.Judge)
-	case "visual":
-		g, err = grade.GradeVisual(gradeCtx, c, resp.Text, cfg.Judge)
-	default:
-		err = fmt.Errorf("unsupported role %q", c.Role)
+	} else {
+		g, err = gradeReport(gradeCtx, c, resp.Text, cfg.Judge)
 	}
-	t.JudgeCostUSD, t.JudgeCostUnknown = g.JudgeCost, g.JudgeCostUnknown
 	if err != nil {
+		t.JudgeCostUSD, t.JudgeCostUnknown = g.JudgeCost, g.JudgeCostUnknown
 		t.InfraError = true
 		t.Error = "grade: " + err.Error()
 		return t
 	}
-	t.Passed = g.Passed
-	t.Score = g.Score
-	t.Summary = g.Summary
-	t.DetailsJSON = g.DetailsJSON
-	t.DiffPatch = g.DiffPatch
-	t.VerifyLog = g.VerifyLog
+	setGrade(&t, g)
 	return t
 }
 

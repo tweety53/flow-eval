@@ -28,6 +28,10 @@ go build -o flow-eval ./cmd/flow-eval
 ./flow-eval show <run-id>
 ./flow-eval diff <base-id> <cand-id>    # compares any two runs of the same case kind and role
 
+# Judge the stored outputs again after a change to the labels or the judge's prompt
+./flow-eval regrade <run-id>
+./flow-eval regrade --all
+
 # Launch the local SQLite-backed web dashboard & diff viewer
 ./flow-eval serve --addr 127.0.0.1:8787
 ```
@@ -37,6 +41,7 @@ go build -o flow-eval ./cmd/flow-eval
 | Command | Purpose |
 |---|---|
 | `run` | Execute the cases of `--cases-kind generic\|prod\|all` (default `generic`) against `--harness claude\|agy` and store results + runtime prompt snapshots in SQLite. One command is one launch: it records every suite, first without flow (the basic prompts) and then with flow (`review-primary`, `implementer`, `visual-verify`). `--role impl\|review\|visual` narrows it to one suite, `--cases` to some cases, `--flow` to the flow side, and `--flow=false` to the basic side. `--flow-role <name>` (`implementer`, `review-primary`, `review-test-proof` or `visual-verify`) and `--prompt <path>` run one side of the suite named by `--role`. `/flow` prompts are captured live from `--agents ../agents` at run time and saved verbatim. Review cases, and the defects named in visual ones, are graded by a judge model (`--judge-harness`, `--judge-model`, `--judge-effort`; default `claude`, `sonnet`, `low`), stored with the run. A cancelled launch keeps what it scored and is marked interrupted. |
+| `regrade <run-id>...` | Judge the stored outputs of review and visual runs again, against the current labels, case descriptions and judge prompt, without running the tested models. `--all` takes every such run. See [Regrading](#regrading). Exits `0`, `1` when some trial kept its old grade, or `2` (error; nothing is judged when a run is unknown or an impl one). |
 | `list` | List recorded runs with case kind, pass rate, mean score, model cost, judge cost, and average wall time. Supports `--cases-kind`, `--role` and `--json`. |
 | `show <run-id>` | Print structured run summary, the judge and its cost, and per-case results, with the run's turns, tool calls, cached and thinking tokens, time split and exact model. Supports `--json`, which holds every trial's tool calls. |
 | `diff <base> <cand>` | Side-by-side comparison across intersecting cases with score/pass/cost/wall deltas and case-level drill-down. Refuses runs of different roles or case kinds. Exits `0` (same/improved), `1` (regressed), or `2` (error, no shared or no scored cases, or `--strict` case mismatch). |
@@ -102,7 +107,7 @@ Review and visual cases use a judge, a model that matches the defects a trial na
 
 A visual case passes with some defects missed because it can have many small ones. A wrong visual verdict scores 0. The judge is called, and paid, only for a visual trial that rightly says `mismatch` and names something.
 
-**Visual results from before this grading** counted the verdict alone, so naming none of the right defects still scored 100. They are kept as they were and are not comparable with newer ones. The history and case pages never mark a result better or worse than one graded the other way. The summary, history, case, run and compare pages and `diff` say so where they show such results, but health, the charts, the summary's verdict and the deltas of `diff` still count them until the cases are run again. An old result is not affected when its verdict was wrong, or when it rightly said `match` and named nothing.
+**Visual results from before this grading** counted the verdict alone, so naming none of the right defects still scored 100. They stay as they were unless regraded, and are not comparable with newer ones. The history and case pages never mark a result better or worse than one graded the other way. The summary, history, case, run and compare pages and `diff` say so where they show such results, but health, the charts, the summary's verdict and the deltas of `diff` still count them until the cases are run again or the results [regraded](#regrading). An old result is not affected when its verdict was wrong, or when it rightly said `match` and named nothing.
 
 
 - **Prices**: a cost is the model's own, on the charts and in every comparison too. The judge's is shown beside it, on the history rows, in an expanded run of a case, on the run page, and in `list` and `show`.
@@ -112,6 +117,15 @@ A visual case passes with some defects missed because it can have many small one
 - **Verdict**: on the run page, each graded trial lists the defects it found and missed, its false positives, and the judge's summary. Defects are described from the case's current `labels.json`; one no longer there shows only its id. Visual defects are numbered D1, D2 and so on by their place in that file.
 
 In `--json` and the API, `cost_usd` and `total_cost_usd` are the model's cost and `judge_cost_usd` the judge's. `judge_cost_unknown: true` marks a failed judge call without a price; `judge_cost_usd` then holds only the known part.
+
+### Regrading
+
+After a change to a case's labels or description, or to the judge's prompt, `regrade` brings stored results up to date. It replaces each trial's pass, score, summary, verdict and judge's price in place; the old grade is not kept, and nothing the tested model did changes.
+
+- **Judge**: each run keeps the judge it names. A visual run from before defects were graded names none; it gets the default one (`claude`, `sonnet`, `low`), and its results are then comparable with newer ones.
+- **Left alone**: trials that were not scored, and impl runs. A trial whose judge call fails, or whose case no longer exists, keeps its old grade and is reported.
+- **Paid**: every judge call is, up to one per scored trial. The run shows the price of the calls behind its present grades only.
+- **Comparable runs**: results do not record which labels they were graded with. Regrade every run of a changed case (`--all`), or the others stay graded by the old labels. A case whose diff or images changed needs a new run instead: its stored outputs are about the old ones.
 
 ### What the agent did
 

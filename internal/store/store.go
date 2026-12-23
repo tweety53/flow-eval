@@ -502,6 +502,44 @@ func (s *Store) recordTrial(ctx context.Context, t Trial) error {
 	return tx.Commit()
 }
 
+// UpdateGrade replaces the grade of a scored trial of r: whether it passed, its score, summary, details
+// and judge's price. It names r's judge on the stored run too, in the same step, so that no grade is
+// ever shown without the judge it is from.
+func (s *Store) UpdateGrade(ctx context.Context, r Run, t Trial) error {
+	if err := s.updateGrade(ctx, r, t); err != nil {
+		return fmt.Errorf("update grade %s/%s#%d: %w", r.ID, t.CaseID, t.TrialNum, err)
+	}
+	return nil
+}
+
+func (s *Store) updateGrade(ctx context.Context, r Run, t Trial) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	res, err := tx.ExecContext(ctx, `
+		UPDATE trials SET passed = ?, score = ?, summary = ?, details_json = ?, judge_cost_usd = ?, judge_cost_unknown = ?
+		WHERE run_id = ? AND case_id = ? AND trial_num = ? AND infra_error = 0`,
+		boolInt(t.Passed), t.Score, t.Summary, t.DetailsJSON, t.JudgeCostUSD, boolInt(t.JudgeCostUnknown),
+		r.ID, t.CaseID, t.TrialNum)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET judge_harness = ?, judge_model = ?, judge_effort = ? WHERE id = ?`,
+		r.JudgeHarness, r.JudgeModel, r.JudgeEffort, r.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // RunFilter selects runs; an empty field does not filter. Limit defaults to 100.
 type RunFilter struct {
 	Kind     string

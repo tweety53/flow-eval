@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -37,6 +38,7 @@ type command struct {
 
 var commands = []command{
 	{"run", "run eval cases, without and with flow, and store results in SQLite", runCmd},
+	{"regrade", "regrade <run-id>... | --all: judge stored outputs again, against the current cases", regradeCmd},
 	{"list", "list recorded runs with pass rate, score, and cost", listCmd},
 	{"show", "show structured summary and per-case results for a run", showCmd},
 	{"diff", "compare two runs of the same case kind and role", diffCmd},
@@ -182,9 +184,9 @@ func runCmd(args []string) int {
 	promptPath := fs.String("prompt", "", "custom prompt template path, run as one side and left out of health; needs --role")
 	agentsDir := fs.String("agents", "../agents", "agents repo checkout used to capture live /flow prompts at run time")
 	dbPath := fs.String("db", defaultDB, "SQLite database path")
-	judgeHarnessName := fs.String("judge-harness", "claude", "harness used by the judge of review and visual cases: claude or agy")
-	judgeModel := fs.String("judge-model", "sonnet", "model used by the judge of review and visual cases")
-	judgeEffort := fs.String("judge-effort", "low", "effort used by the judge of review and visual cases")
+	judgeHarnessName := fs.String("judge-harness", run.DefaultJudge.Harness, "harness used by the judge of review and visual cases: claude or agy")
+	judgeModel := fs.String("judge-model", run.DefaultJudge.Model, "model used by the judge of review and visual cases")
+	judgeEffort := fs.String("judge-effort", run.DefaultJudge.Effort, "effort used by the judge of review and visual cases")
 	notes := fs.String("notes", "", "optional run note")
 	timeout := fs.Duration("timeout", 5*time.Minute, "per-trial timeout")
 
@@ -261,6 +263,106 @@ func runCmd(args []string) int {
 		report.WriteRunDetail(os.Stdout, detail)
 	}
 	return 0
+}
+
+func regradeCmd(args []string) int {
+	fs := flag.NewFlagSet("regrade", flag.ContinueOnError)
+	all := fs.Bool("all", false, "regrade every review and visual run")
+	root := fs.String("root", "cases", "cases root directory")
+	dbPath := fs.String("db", defaultDB, "SQLite database path")
+	parallel := fs.Int("parallel", 2, "concurrent judge calls")
+	timeout := fs.Duration("timeout", 5*time.Minute, "timeout per judge call")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *all == (fs.NArg() > 0) {
+		fmt.Fprintln(os.Stderr, "usage: flow-eval regrade [flags] <run-id>... | --all")
+		return 2
+	}
+	current, invalid, err := cases.LoadAll(*root, cases.KindAll, "")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "flow-eval regrade: %v\n", err)
+		return 2
+	}
+	if len(invalid) > 0 {
+		fmt.Fprintf(os.Stderr, "flow-eval regrade: invalid cases:\n%v\n", errors.Join(invalid...))
+		return 2
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "flow-eval regrade: %v\n", err)
+		return 2
+	}
+	defer func() { _ = st.Close() }()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	runs, err := judgedRuns(ctx, st, fs.Args())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "flow-eval regrade: %v\n", err)
+		return 2
+	}
+	code := 0
+	for _, r := range runs {
+		cfg := run.RegradeConfig{
+			Store: st, Cases: current, Parallel: *parallel, Timeout: *timeout,
+			NewJudge: func(id grade.JudgeIdentity) (grade.Judge, error) {
+				h, err := harness.New(id.Harness)
+				if err != nil {
+					return nil, err
+				}
+				return grade.HarnessJudge{Harness: h, Model: id.Model, Effort: id.Effort}, nil
+			},
+			OnTrial: func(t store.Trial, err error) {
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "[%s] %s #%d: kept the old grade: %v\n", r.ID, t.CaseID, t.TrialNum, err)
+					return
+				}
+				status := "FAIL"
+				if t.Passed {
+					status = "PASS"
+				}
+				fmt.Fprintf(os.Stderr, "[%s] %s #%d: %s (%.1f)\n", r.ID, t.CaseID, t.TrialNum, status, t.Score)
+			},
+		}
+		res, err := run.Regrade(ctx, cfg, r)
+		fmt.Printf("%s: %d regraded, %d kept the old grade, %d unscored left alone\n", r.ID, res.Regraded, res.Failed, res.Skipped)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "flow-eval regrade: %v\n", err)
+			return 2
+		}
+		if res.Failed > 0 {
+			code = 1
+		}
+	}
+	return code
+}
+
+// judgedRuns returns the runs named by ids, each once, or every review and visual run without ids. It
+// fails on an id that is not such a run, so that nothing is paid for a mistyped command.
+func judgedRuns(ctx context.Context, st *store.Store, ids []string) ([]store.Run, error) {
+	stored, err := st.ListRuns(ctx, store.RunFilter{Limit: math.MaxInt})
+	if err != nil {
+		return nil, err
+	}
+	var out []store.Run
+	missing := slices.Clone(ids)
+	for _, s := range stored {
+		if len(ids) > 0 && !slices.Contains(ids, s.ID) {
+			continue
+		}
+		missing = slices.DeleteFunc(missing, func(id string) bool { return id == s.ID })
+		if s.Role == "review" || s.Role == "visual" {
+			out = append(out, s.Run)
+		} else if len(ids) > 0 {
+			return nil, fmt.Errorf("run %s is an %s run: only review and visual runs have a judge", s.ID, s.Role)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("run %s: %w", strings.Join(missing, ", "), store.ErrNotFound)
+	}
+	return out, nil
 }
 
 func listCmd(args []string) int {
