@@ -241,10 +241,11 @@ func judgeFact(d store.RunDetail) fact {
 	if slices.ContainsFunc(judged, func(t store.Trial) bool { return t.JudgeCostUnknown }) {
 		return fact{Note: _notRecorded}
 	}
-	return fact{
-		Value: finePrice(mean(judged, func(t store.Trial) float64 { return t.JudgeCostUSD })),
-		Note:  modelOption{family: d.Summary.JudgeModel, effort: d.Summary.JudgeEffort}.label(),
+	f := fact{Value: finePrice(mean(judged, func(t store.Trial) float64 { return t.JudgeCostUSD }))}
+	if d.Summary.JudgeHarness != "" || d.Summary.JudgeModel != "" {
+		f.Note = judgeName(d.Summary.Run)
 	}
+	return f
 }
 
 func callsFact(d store.RunDetail) fact {

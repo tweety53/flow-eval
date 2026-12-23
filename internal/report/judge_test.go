@@ -338,3 +338,20 @@ func TestJudged_VisualRunNamingAHarnessWithoutAModel(t *testing.T) {
 		t.Errorf("show misses the judge:\n%s", show.String())
 	}
 }
+
+func TestJudgeName_FallsBackWhenTheModelIsEmpty(t *testing.T) {
+	r := store.Run{Role: "visual", JudgeHarness: "agy", JudgeEffort: "low"}
+	if got := judgeName(r); got != "default model low" {
+		t.Errorf("name = %q", got)
+	}
+}
+
+func TestJudgeFact_NamesTheJudgeAsElsewhere(t *testing.T) {
+	d := store.RunDetail{
+		Summary: store.RunSummary{Role: "visual", JudgeHarness: "agy", JudgeEffort: "low"},
+		Trials:  []store.Trial{{Cost: store.Cost{JudgeCostUSD: 1}}},
+	}
+	if got := judgeFact(d).Note; got != "default model low" {
+		t.Errorf("note = %q", got)
+	}
+}

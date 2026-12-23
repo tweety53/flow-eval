@@ -196,7 +196,7 @@ func TestCaseRun_ShowsBothSides(t *testing.T) {
 	page := get(t, h, "/cases/generic/review/leak/runs/pin")
 	got := text(page)
 	for _, want := range []string{
-		"Time 9 s model 3 s, tools 0.1 s 9 s model 3 s, tools 0.1 s", "Price $0.200 $0.200", "Judge price $0.014 sonnet · low",
+		"Time 9 s model 3 s, tools 0.1 s 9 s model 3 s, tools 0.1 s", "Price $0.200 $0.200", "Judge price $0.014 sonnet low",
 		"Turns 3 3", "Tool calls 2 Read 1, Bash 1", "Tokens in 10 88.0k cached", "Reported model claude-sonnet-5-6",
 		"No flow Open run Missed D1 , 1 false positive Judge: judge says False positives <i>wrong</i>",
 		"Flow Open run Found D1, no false positives", "Review, 1 finding x.go:3 minor naming",
