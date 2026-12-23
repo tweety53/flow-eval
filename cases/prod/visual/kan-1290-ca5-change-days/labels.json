@@ -27,6 +27,21 @@
     },
     {
       "summary": "The \"Days a week\" and \"Which days\" labels sit too close to the control before them."
+    },
+    {
+      "summary": "The calendar icon in the \"From\" field is larger and a different shape: about 16x19dp with rounded corners instead of a 14dp square one."
+    },
+    {
+      "summary": "The calendar icon sits about 4dp further from the right edge of the \"From\" field than in the mockup."
+    },
+    {
+      "summary": "The day circles in \"Which days\" start too close to the ends of their grey track: about 4dp instead of 6dp."
+    },
+    {
+      "summary": "The unselected day letters (W, S, S) in \"Which days\" are a darker grey than in the mockup."
+    },
+    {
+      "summary": "The \"Cancel\" label is semi-bold; in the mockup it is regular weight."
     }
   ]
 }

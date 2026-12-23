@@ -2,7 +2,7 @@
   "id": "kan-1294-fv14-pick-template",
   "role": "visual",
   "title": "Pick a template for a friend: header, strip, title, tabs, chips, rows and footer depart from the mockup",
-  "description": "Frame FV14 against a pre-fix capture of gymie-frontend on branch feature/templates (app commit around 24df56f65, inferred from timestamps). The date, row order, exercise counts, missing status bar and square screen corners are test data or state, not defects. The capture is 4px narrower than the mockup; shifts of right-aligned elements that follow from it are not defects.",
+  "description": "Frame FV14 against a pre-fix capture of gymie-frontend on branch feature/templates (app commit around 24df56f65, inferred from timestamps). The date, row order, exercise counts, missing status bar and square screen corners are test data or state, not defects. The capture is 4px narrower than the mockup; shifts of right-aligned elements that follow from it are not defects. The taller rows follow from the extra \"by Cara\" line, and the narrower tab pill from its smaller label. Text strokes that look thinner or lighter throughout, and text up to 3% narrower, come from font rendering and are not defects. Neither are offsets or size differences of 1dp or less, such as the chevrons.",
   "tags": ["mismatch", "copy", "layout", "typography", "spacing"],
   "source": {"repo": "gymie", "change": "KAN-1294"}
 }

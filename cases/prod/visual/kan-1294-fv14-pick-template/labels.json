@@ -11,6 +11,8 @@
     {"summary": "The gap between the \"Pick a template\" title and the tabs is about 6dp larger than in the mockup."},
     {"summary": "The tab labels (\"Cara's · 3\" and \"Public\") are smaller than in the mockup, by about 1sp."},
     {"summary": "The selected \"Cara's · 3\" tab pill is taller than in the mockup: 44dp instead of 40dp."},
-    {"summary": "The filter chips (\"Fits her equipment\", \"Exercise\", \"Muscle\") are taller than in the mockup: 44dp instead of 36dp."}
+    {"summary": "The filter chips (\"Fits her equipment\", \"Exercise\", \"Muscle\") are taller than in the mockup: 44dp instead of 36dp."},
+    {"summary": "The gap between the tabs and the search field is about 8dp smaller than in the mockup: 12dp instead of 20dp."},
+    {"summary": "The filter chip row is cut off hard at the right edge of the screen; in the mockup the \"Muscle\" chip fades out there."}
   ]
 }
