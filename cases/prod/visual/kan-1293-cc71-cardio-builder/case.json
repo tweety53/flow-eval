@@ -2,7 +2,7 @@
   "id": "kan-1293-cc71-cardio-builder",
   "role": "visual",
   "title": "Cardio builder: dropdown shape, card outlines, labels, totals, margin and icon depart from the mockup",
-  "description": "Frame CC71 against a pre-fix capture of gymie-frontend on branch feature/templates (taken before commits e54eef5b5 and 019d86718 there). The date, heart-rate range, missing status bar and frame corners, and the small shifts that follow from the label size are not defects. The capture is 4px narrower than the mockup; shifts of right-aligned elements that follow from it are not defects. The tighter field rows and step rows follow from the label size. Text strokes that look thinner or lighter throughout, and text up to 3% wider, come from font rendering and are not defects. Neither are offsets or size differences of 1dp or less, such as the three-dot icons.",
+  "description": "Frame CC71 against a pre-fix capture of gymie-frontend on branch feature/templates (taken before commits e54eef5b5 and 019d86718 there). The date, heart-rate range, missing status bar and frame corners, and the small shifts that follow from the label size are not defects. The capture is 4px narrower than the mockup; shifts of right-aligned elements that follow from it are not defects. The tighter field rows, and the smaller label-to-value gap in step rows, follow from the label size. Text strokes that look thinner or lighter throughout, and text up to 3% wider, come from font rendering and are not defects. Neither are offsets or size differences of 1dp or less, such as the three-dot icons.",
   "tags": ["mismatch", "shape", "typography", "spacing", "icon"],
   "source": {"repo": "gymie", "change": "KAN-1293"}
 }
