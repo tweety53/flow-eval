@@ -1,0 +1,28 @@
+apps:
+  - name: "flow-eval"
+    root: /Users/tweety53/Projects/flow-eval
+    kind: "Go CLI + Docker"
+    notes: |
+      Eval runner. Trials run in Docker containers; reads case sources from the gymie checkouts named in each case.
+
+      ### artifact tree
+
+      The pipeline's artifact tree is `spectre/`.
+
+run:
+  commands: |
+    go run ./cmd/flow-eval --help
+
+stop:
+  notes: |
+    No local stack: the CLI is run on demand and every trial container is removed when it ends.
+
+lint:
+  commands: |
+    gofmt -w .
+    test -z "$(gofmt -l .)"
+    go vet ./...
+
+test:
+  commands: |
+    go test ./... -race -count=1
